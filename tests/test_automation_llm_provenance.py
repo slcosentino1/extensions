@@ -128,13 +128,13 @@ def completion():
 class _GitHub:
     """One PR's reviews and comments, shared by every run that reads them."""
 
-    def __init__(self, *bodies):
+    def __init__(self, *bodies, state="APPROVED"):
         self.reviews = [
             {
                 "id": 101 + index,
                 "user": {"login": "review-bot"},
                 "commit_id": "head",
-                "state": "COMMENTED",
+                "state": state,
                 "submitted_at": f"2026-09-10T10:0{index}:00Z",
                 "body": body,
             }
@@ -188,6 +188,29 @@ def test_own_review_gets_exact_provenance_before_closing(
             {"body": f"{_marked(CONV_A)}\n\n{FOOTER_A}"},
         )
     ]
+
+
+def test_commented_verdict_keeps_result_but_disclaims_formal_approval(
+    reviewer, completion, monkeypatch
+):
+    github = _GitHub(_marked(CONV_A), state="COMMENTED").install(
+        reviewer, monkeypatch
+    )
+
+    _complete(reviewer, completion)
+
+    assert completion["status"] == "closed"
+    assert [(method, path) for method, path, _ in github.writes] == [
+        ("PUT", "/repos/owner/repo/pulls/42/reviews/101"),
+        ("POST", "/repos/owner/repo/issues/42/comments"),
+    ]
+    annotated = github.writes[0][2]["body"]
+    notice = github.writes[1][2]["body"]
+    assert annotated.endswith(FOOTER_A)
+    assert "GitHub recorded the review as a comment" in notice
+    assert "informational comment only" in notice
+    assert "Review text" in notice
+    assert notice.endswith(FOOTER_A)
 
 
 def test_correct_review_footer_needs_no_write(reviewer, completion, monkeypatch):
@@ -291,8 +314,21 @@ def test_legacy_prompt_names_its_conversation_and_leaves_the_footer_to_the_scrip
 ):
     created = {}
 
-    def create(_url, _key, prompt, _workspace, agent=None, conversation_id=None):
-        created.update(prompt=prompt, conversation_id=conversation_id, agent=agent)
+    def create(
+        _url,
+        _key,
+        prompt,
+        _workspace,
+        agent=None,
+        conversation_id=None,
+        github_token_secret=None,
+    ):
+        created.update(
+            prompt=prompt,
+            conversation_id=conversation_id,
+            agent=agent,
+            github_token_secret=github_token_secret,
+        )
         return conversation_id
 
     monkeypatch.setattr(reviewer, "_prepare_repository", lambda *_: tmp_path)
@@ -531,12 +567,12 @@ class _Repository:
         self.reviews = []
         self.writes = []
 
-    def publish(self, body, sha=None):
+    def publish(self, body, sha=None, state="APPROVED"):
         review = {
             "id": 101 + len(self.reviews),
             "user": {"login": "all-hands-bot"},
             "commit_id": sha or self.pr["head"]["sha"],
-            "state": "COMMENTED",
+            "state": state,
             "submitted_at": f"2026-09-10T10:0{len(self.reviews) + 1}:00Z",
             "body": body,
         }

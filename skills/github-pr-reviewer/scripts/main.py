@@ -501,6 +501,22 @@ def _claims_approval_without_github_approval(review: dict) -> bool:
     )
 
 
+def _unconfirmed_review_body(
+    notice: str, final: str, llm_profile: str, llm_model: str
+) -> str:
+    """Keep the review result visible while clearly labeling it as a comment."""
+    body = notice
+    if final.strip():
+        body += (
+            "\n\nOpenHands review output (informational comment only; GitHub "
+            "did not record this as a formal review):\n\n"
+            + final.strip()
+        )
+    return _with_llm_provenance(
+        _with_ai_disclosure(body), llm_profile, llm_model
+    )
+
+
 # ── Repository checkout ───────────────────────────────────────────────────────
 
 
@@ -1266,8 +1282,8 @@ def _check_conversation_completion(
                 github_token,
                 repo,
                 pr_number,
-                _with_llm_provenance(
-                    _with_ai_disclosure(notice), llm_profile, llm_model
+                _unconfirmed_review_body(
+                    notice, final, llm_profile, llm_model
                 ),
             )
             if not posted:
@@ -1282,12 +1298,11 @@ def _check_conversation_completion(
                 github_token,
                 repo,
                 pr_number,
-                _with_llm_provenance(
-                    _with_ai_disclosure(
-                        "⚠️ **OpenHands could not confirm a GitHub pull request review.** "
-                        "No formal approval was recorded. Check the Reviewer identity "
-                        "and the conversation before requesting another review."
-                    ),
+                _unconfirmed_review_body(
+                    "⚠️ **OpenHands could not confirm a GitHub pull request review.** "
+                    "No formal approval was recorded. Check the Reviewer identity "
+                    "and the conversation before requesting another review.",
+                    final,
                     llm_profile,
                     llm_model,
                 ),
