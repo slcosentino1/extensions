@@ -3,12 +3,13 @@ name = "openhands-automation-workspace"
 version = "0.1.0"
 requires-python = ">=3.12,<3.14"
 dependencies = [
-    "openhands-sdk==1.64.1",
-    "openhands-tools==1.64.1",
+    "openhands-sdk @ https://github.com/slcosentino1/software-agent-sdk/releases/download/v1.69.0/openhands_sdk-1.69.0-py3-none-any.whl#sha256=abe20c09beea3d1a7c87083eba8cd984c3d5b845f9919778cc2d40787e667ab9",
+    "openhands-tools @ https://github.com/slcosentino1/software-agent-sdk/releases/download/v1.69.0/openhands_tools-1.69.0-py3-none-any.whl#sha256=8a1cac42da801b907066731de010870514464ff00a06b0b010dceb5faa838b0f",
+    "openhands-task-assessment[agent] @ https://github.com/slcosentino1/openhands-engineering-platform/releases/download/task-assessment-v0.2.0/openhands_task_assessment-0.2.0-py3-none-any.whl#sha256=7359774c7a37c86c109e7820023d528fc8e206ae384170a415b90febd7baa93a",
 ]
 
 [tool.uv]
 package = false
 required-version = ">=0.13.1,<0.14.0"
 exclude-newer = "7 days"
-exclude-newer-package = { openhands-sdk = false, openhands-tools = false }
+exclude-newer-package = { openhands-sdk = false, openhands-tools = false, openhands-task-assessment = false }

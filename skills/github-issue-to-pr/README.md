@@ -82,12 +82,17 @@ required. Reviewer verifies its authenticated login against each PR author.
 The automation runtime must have `git` available; the script clones, commits, and
 pushes with it.
 
-The planning-capable source requires hash-pinned SDK and Task Assessment wheels.
-The current catalog bundle is still version `1.2.6` with SDK/Tools `1.64.1`, so
-it cannot run restricted assessment or planning. The dispatcher checks the
-Agent Server OpenAPI contract for per-conversation tool and Skill allowlists
-and fails closed if either is missing. OpenHands Cloud currently fails closed
-for planning until its conversation API supports the same restrictions.
+The configured `github_token_secret` also needs read access to the private
+Platform fork. Bundle setup uses it to fetch and SHA-256 verify the pinned Task
+Assessment wheel before installing dependencies.
+
+The planning-capable bundle is version `1.2.7`. It installs hash-pinned SDK and
+Task Assessment wheels from the `slcosentino1` fork releases. The dispatcher
+checks the Agent Server OpenAPI contract for per-conversation tool and Skill
+allowlists and fails closed if either is missing. The matching Agent Server
+`1.69.0` image must also be deployed; the SDK wheels alone do not update the
+server running the automation. OpenHands Cloud currently fails closed for
+planning until its conversation API supports the same restrictions.
 
 ## Quick Start
 
@@ -139,35 +144,44 @@ this Extensions bundle. Update them in this order:
 3. In `skills/github/scripts/automation-runtime/pyproject.toml`, pin the
    compatible SDK/Tools versions and the Platform wheel. Regenerate
    `uv.lock` and the hash-locked `requirements.txt` using the commands in the
-   runtime README. Keep `setup.sh` installing with `pip --require-hashes`.
+   runtime README. Resolve the private Task Assessment wheel from the downloaded
+   artifact, but keep its canonical release URL and hash in committed files.
+   Keep `setup.sh` installing with `pip --require-hashes`.
 4. Update `skills/github-issue-to-pr/scripts/worker.py` and its tests, then
    increment both `setup.bundle.version` and the top-level `version` in
    `automations/catalog/github-issue-to-pr/manifest.json`. Check that every
    uploaded file in `setup.bundle.files` names the intended source.
 5. Run `npm run build:automations` to regenerate
-   `automations/catalog-index.js` and `automations/bundle-index.js`. Validate
-   the packaged worker and a fresh hash-checked environment before uploading.
+   `automations/catalog-index.js` and `automations/bundle-index.js`. Upload the
+   new bundle only after the runtime artifacts are available.
 6. After upload, verify the Automation is assigned to that bundle and read
    back its saved repositories, active state, and trigger label. Then run a
-   disposable Issue: `plan` must publish a plan comment without code changes,
-   commits, or a PR; `execute` must retain the existing delivery path.
+   disposable Issue: Task Understanding must infer a plan, publish it to the
+   original Issue, and leave the repository, commits and PRs untouched. Confirm
+   `execute` still follows the existing implementation path separately.
 
-Do not upload a planning bundle while the SDK/Agent Server or Platform wheel
-release is missing. The current catalog bundle is still version `1.2.6` and its
-runtime lock uses SDK/Tools `1.64.1`; source changes alone cannot make that
-installed bundle enforce planning restrictions.
+### Published runtime artifacts
 
-Merging the SDK and Platform source PRs does not publish their runtime
-artifacts. On 2026-12-11, the latest public SDK, Agent Server, and Tools versions
-were `1.68.0`; the Task Assessment package declares its Agent extra against SDK
-`>=1.69.0`, and `openhands-task-assessment` was not available on PyPI. Locally
-staged `1.64.2` SDK and `0.2.0` Task Assessment wheels do not satisfy the
-current package metadata. Wait for compatible published artifacts, record their
-immutable URLs and SHA-256 values, and then regenerate the runtime lock before
-versioning or uploading the bundle.
+These direct wheel pins are the runtime inputs for bundle `1.2.7`:
+
+| Package | Release artifact | SHA-256 |
+| --- | --- | --- |
+| `openhands-sdk` `1.69.0` | [SDK release](https://github.com/slcosentino1/software-agent-sdk/releases/tag/v1.69.0) | `abe20c09beea3d1a7c87083eba8cd984c3d5b845f9919778cc2d40787e667ab9` |
+| `openhands-tools` `1.69.0` | [SDK release](https://github.com/slcosentino1/software-agent-sdk/releases/tag/v1.69.0) | `8a1cac42da801b907066731de010870514464ff00a06b0b010dceb5faa838b0f` |
+| `openhands-task-assessment[agent]` `0.2.0` | [Private Platform release](https://github.com/slcosentino1/openhands-engineering-platform/releases/tag/task-assessment-v0.2.0) | `7359774c7a37c86c109e7820023d528fc8e206ae384170a415b90febd7baa93a` |
+
+The wheels are pinned by immutable release URLs and hashes in
+`skills/github/scripts/automation-runtime/pyproject.toml`; `uv.lock` and
+`requirements.txt` carry the resolved transitive dependencies and their hashes.
+The SDK server image is a separate artifact and must report `1.69.0` before the
+first real Issue run. Publishing the SDK wheels does not publish or update that
+image.
 
 Source provenance: SDK PR [#1](https://github.com/slcosentino1/software-agent-sdk/pull/1)
-merged at `9472c0a719fc988adc0efb1cd2c315dd354cbbfd`; Platform PR
+merged at `9472c0a719fc988adc0efb1cd2c315dd354cbbfd`; version bump commit
+`aa38f81d` prepared release `v1.69.0`. Platform PR
 [#32](https://github.com/slcosentino1/openhands-engineering-platform/pull/32)
-merged at `0b305d1b187783d2921e21e3d1fa96ffbb1b21a4`. Use release artifact
-provenance separately from these source merge SHAs.
+merged at `0b305d1b187783d2921e21e3d1fa96ffbb1b21a4` and produced release
+`task-assessment-v0.2.0`. Track the Agent Server image release separately from
+these package releases; do not start the real Issue run until that image is
+deployed.
