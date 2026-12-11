@@ -2,8 +2,8 @@
   "id": "github-issue-to-pr",
   "name": "GitHub issue to PR",
   "category": "Software development",
-  "description": "Implement ready GitHub issues, address pull request feedback, and publish tested changes for review.",
-  "diagram": "flowchart TD\n  A([\"Scheduled scan\"]) --> B{{\"Ready issue or PR feedback?\"}}\n  B -.->|\"no, next scan\"| A\n  B -->|yes| C[\"Agent implements and tests\"]\n  C --> D[\"PR opened or updated\"]",
+  "description": "Classify ready GitHub issues, publish repository-based plans for planning requests, and implement issues or pull request feedback for review.",
+  "diagram": "flowchart TD\n  A([\"Scheduled scan\"]) --> B{{\"Ready issue or PR feedback?\"}}\n  B -.->|\"no, next scan\"| A\n  B --> C[\"Task Understanding\"]\n  C -->|plan| D[\"Read-only repository investigation\"]\n  D --> E[\"Plan comment on original Issue\"]\n  C -->|execute| F[\"Agent implements and tests\"]\n  F --> G[\"PR opened or updated\"]",
   "requires": {
     "integrations": {
       "github": {
@@ -17,7 +17,7 @@
   },
   "popularityRank": 95,
   "estimatedSetupMinutes": 4,
-  "exampleImplementation": "A scheduled scanner selects every ready issue and each pull request whose exact head failed review. It submits one idempotent subject turn for each item. The profile-backed agent then clones the repository in its own runtime, implements or revises the change, tests it, pushes it, and requests independent review.",
+  "exampleImplementation": "A scheduled scanner selects every ready issue and each pull request whose exact head failed review. Task Understanding decides whether to publish a concrete, read-only implementation plan on the original Issue or start the existing implementation path. Implemented changes are tested and opened as a pull request for review.",
   "impact": {
     "basis": "completed-runs",
     "one": "1 issue sweep completed",
@@ -49,7 +49,7 @@
         "repositories": {
           "type": "repo-picker",
           "label": "Repositories",
-          "help": "The repositories whose labelled issues OpenHands implements. Each is polled independently and keeps its own state, so issue numbers never collide between them.",
+          "help": "The repositories whose labelled issues OpenHands classifies for planning or implementation. Each is polled independently and keeps its own state, so issue numbers never collide between them.",
           "provider": "github",
           "multiple": true,
           "required": true
@@ -127,7 +127,7 @@
         ]
       }
     },
-    "message": "Configure the repositories, labels, branch prefix, pull request mode, agent profile, and schedule."
+    "message": "Configure the repositories, trigger label, branch prefix, pull request mode, agent profile, and schedule. Task Understanding chooses between read-only planning and the existing implementation flow."
   },
   "version": "1.2.7"
 }

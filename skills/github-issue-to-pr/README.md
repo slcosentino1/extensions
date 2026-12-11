@@ -12,6 +12,15 @@ This skill is activated by:
 ## Features
 
 - Implements an issue on demand by watching for a GitHub label event
+- Uses Task Understanding to infer whether an issue needs planning or implementation
+- Starts implementation only for an `execute` decision; investigation,
+  proposal, clarification, and approval decisions do not start a Developer
+  conversation
+- For a `plan` decision, investigates the repository and posts proposed changes,
+  ordered steps, dependencies, risks, open questions, and acceptance criteria on
+  the original issue
+- Planning conversations have only read-only repository search tools; they do
+  not edit files, create commits, or open pull requests
 - Watches several repositories from a single automation, each with its own state
 - Processes each label application exactly once, with persistent state
 - Re-runs on demand by removing and re-applying the label, on a fresh branch
@@ -73,6 +82,13 @@ required. Reviewer verifies its authenticated login against each PR author.
 The automation runtime must have `git` available; the script clones, commits, and
 pushes with it.
 
+The planning-capable source requires hash-pinned SDK and Task Assessment wheels.
+The current catalog bundle is still version `1.2.6` with SDK/Tools `1.64.1`, so
+it cannot run restricted assessment or planning. The dispatcher checks the
+Agent Server OpenAPI contract for per-conversation tool and Skill allowlists
+and fails closed if either is missing. OpenHands Cloud currently fails closed
+for planning until its conversation API supports the same restrictions.
+
 ## Quick Start
 
 Ask OpenHands:
@@ -91,15 +107,67 @@ To ask for another attempt later, remove and re-apply the label.
 
 ## Catalog worker guidance
 
-The catalog worker (`scripts/worker.py`) asks Developer to read repository and
-scoped `AGENTS.md` instructions and invoke relevant available Skills. If the
-trusted runtime supplies non-empty `AUTOMATION_ODD_GUIDANCE`, it appends that
-guidance to both initial implementation and PR revision prompts. When absent,
-no ODD section is added. This requests Skill use; it does not attach Skills
-through per-conversation SDK launch additions.
+The catalog worker (`scripts/worker.py`) first classifies each eligible Issue
+with Task Understanding. A `plan` decision mounts a temporary read-only archive
+at the scanned base SHA, runs the packaged `implementation-planning` Skill with
+restricted OpenHands tools, and publishes the validated result on that Issue.
+Only `execute` retains the existing Developer delivery path. Other assessment
+decisions are deferred without starting a Developer conversation. The legacy
+implementation prompts still ask Developer to read repository and scoped
+`AGENTS.md` instructions and invoke relevant available Skills. If the trusted
+runtime supplies non-empty `AUTOMATION_ODD_GUIDANCE`, it appends that guidance to
+both initial implementation and PR revision prompts; when absent, no ODD
+section is added. The implementation path is unchanged by the planning Skill
+allowlist.
 
 This prompt behavior is recovered from checkpoint
 `54b2e3ff0ac570b63012f411746728855a2e9f68` (parent
 `6e2837f642bd0e3655e95c548e5ae2170444bb10`). The existing shared dispatcher,
 workspace behavior and dependency setup are retained. No historical Reviewer or
 Feedback Bridge changes are imported by this recovery.
+
+## Updating the planning bundle
+
+Planning spans the Platform package, the SDK/Agent Server launch contract, and
+this Extensions bundle. Update them in this order:
+
+1. Release the SDK and matching Agent Server image with per-conversation tool
+   and Skill allowlists. Verify the installed server exposes both fields and
+   enforces them on the resolved Agent.
+2. Release the Platform `openhands-task-assessment` wheel with its catalog and
+   both Skills. Record the immutable wheel URL and SHA-256.
+3. In `skills/github/scripts/automation-runtime/pyproject.toml`, pin the
+   compatible SDK/Tools versions and the Platform wheel. Regenerate
+   `uv.lock` and the hash-locked `requirements.txt` using the commands in the
+   runtime README. Keep `setup.sh` installing with `pip --require-hashes`.
+4. Update `skills/github-issue-to-pr/scripts/worker.py` and its tests, then
+   increment both `setup.bundle.version` and the top-level `version` in
+   `automations/catalog/github-issue-to-pr/manifest.json`. Check that every
+   uploaded file in `setup.bundle.files` names the intended source.
+5. Run `npm run build:automations` to regenerate
+   `automations/catalog-index.js` and `automations/bundle-index.js`. Validate
+   the packaged worker and a fresh hash-checked environment before uploading.
+6. After upload, verify the Automation is assigned to that bundle and read
+   back its saved repositories, active state, and trigger label. Then run a
+   disposable Issue: `plan` must publish a plan comment without code changes,
+   commits, or a PR; `execute` must retain the existing delivery path.
+
+Do not upload a planning bundle while the SDK/Agent Server or Platform wheel
+release is missing. The current catalog bundle is still version `1.2.6` and its
+runtime lock uses SDK/Tools `1.64.1`; source changes alone cannot make that
+installed bundle enforce planning restrictions.
+
+Merging the SDK and Platform source PRs does not publish their runtime
+artifacts. On 2026-12-11, the latest public SDK, Agent Server, and Tools versions
+were `1.68.0`; the Task Assessment package declares its Agent extra against SDK
+`>=1.69.0`, and `openhands-task-assessment` was not available on PyPI. Locally
+staged `1.64.2` SDK and `0.2.0` Task Assessment wheels do not satisfy the
+current package metadata. Wait for compatible published artifacts, record their
+immutable URLs and SHA-256 values, and then regenerate the runtime lock before
+versioning or uploading the bundle.
+
+Source provenance: SDK PR [#1](https://github.com/slcosentino1/software-agent-sdk/pull/1)
+merged at `9472c0a719fc988adc0efb1cd2c315dd354cbbfd`; Platform PR
+[#32](https://github.com/slcosentino1/openhands-engineering-platform/pull/32)
+merged at `0b305d1b187783d2921e21e3d1fa96ffbb1b21a4`. Use release artifact
+provenance separately from these source merge SHAs.

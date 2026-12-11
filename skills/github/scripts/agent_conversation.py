@@ -14,6 +14,7 @@ try:
     import httpx
     from openhands.sdk import RemoteConversation
     from openhands.sdk.conversation.request import (
+        AgentLaunchAdditions,
         SendMessageRequest,
         StartConversationRequest,
     )
@@ -25,6 +26,7 @@ except ImportError:
     # does not need one: CloudConversations speaks the OpenHands API instead.
     httpx = RemoteConversation = SendMessageRequest = None
     StartConversationRequest = ConversationExecutionStatus = None
+    AgentLaunchAdditions = None
     TextContent = LocalWorkspace = RemoteWorkspace = None
 
 _CONVERSATION_KEY_PREFIX = "agent-conversation-"
@@ -186,10 +188,12 @@ class AgentConversationDispatcher:
         # The automation service sets the variable only when the automation
         # names an agent profile; a run without one launches the default.
         profile_id = os.environ.get("AUTOMATION_AGENT_PROFILE_ID")
+        self.profile_is_explicit = bool(profile_id)
         self.profile_id = UUID(profile_id) if profile_id else None
         payload = json.loads(os.environ["AUTOMATION_EVENT_PAYLOAD"])
         self.automation_id = str(payload["automation_id"])
         self._cloud = None if self.agent_url else CloudConversations()
+        self._restricted_launches_verified = False
         self._workspace: RemoteWorkspace | None = None
         self._secrets = {}
 
@@ -226,10 +230,16 @@ class AgentConversationDispatcher:
         assert self._workspace is not None
         return self._workspace.__exit__(*args)
 
-    def _conversation_workspace(self, conversation_id: UUID) -> "LocalWorkspace":
-        working_dir = self._workspace.working_dir
-        if self.isolated_workspaces:
-            working_dir = posixpath.join(working_dir, "conversations", str(conversation_id))
+    def _conversation_workspace(
+        self, conversation_id: UUID, working_dir: str | None = None
+    ) -> "LocalWorkspace":
+        supplied_workspace = working_dir is not None
+        if not supplied_workspace:
+            working_dir = self._workspace.working_dir
+        if self.isolated_workspaces and not supplied_workspace:
+            working_dir = posixpath.join(
+                working_dir, "conversations", str(conversation_id)
+            )
         return LocalWorkspace(working_dir=working_dir)
 
     def deliver(
@@ -361,6 +371,26 @@ class AgentConversationDispatcher:
         )
         with urlopen(request, timeout=90) as response:
             return json.load(response)
+
+    def verify_restricted_launch_support(self) -> None:
+        """Require the serving Agent Server to advertise both launch allowlists."""
+        if self._restricted_launches_verified:
+            return
+        try:
+            schemas = self._agent_server_get("/openapi.json")["components"]["schemas"]
+            properties = schemas["AgentLaunchAdditions"]["properties"]
+        except (KeyError, TypeError) as exc:
+            raise RuntimeError(
+                "The Agent Server does not expose a verifiable restricted-launch contract"
+            ) from exc
+        required = {"allowed_tool_types", "allowed_skill_names"}
+        if not required <= properties.keys():
+            missing = ", ".join(sorted(required - properties.keys()))
+            raise RuntimeError(
+                "The Agent Server cannot enforce restricted launches; "
+                f"its API contract is missing: {missing}"
+            )
+        self._restricted_launches_verified = True
 
     def _deliver_cloud(
         self,
@@ -524,26 +554,117 @@ class AgentConversationDispatcher:
         ) as response:
             return status, json.load(response).get("response", "")
 
-    def start_review_work(self, conversation_id, subject, prompt):
+    def start_review_work(
+        self,
+        conversation_id,
+        subject,
+        prompt,
+        skills=None,
+        *,
+        system_message_suffix=None,
+        allowed_tool_types=None,
+        allowed_skill_names=None,
+        max_iterations=500,
+        workspace_path=None,
+    ):
+        restricted = any(
+            value is not None
+            for value in (
+                skills,
+                system_message_suffix,
+                allowed_tool_types,
+                allowed_skill_names,
+                workspace_path,
+            )
+        )
         if self._cloud:
+            if restricted:
+                raise RuntimeError(
+                    "Cloud conversations cannot enforce per-conversation tool, "
+                    "Skill, or workspace restrictions"
+                )
             self._cloud.start(UUID(conversation_id), self.profile_id, subject, prompt)
             return
         if self._workspace is None:
             raise RuntimeError("Dispatcher must be used as a context")
-        conversation = RemoteConversation.create(
-            self._workspace,
-            StartConversationRequest(
-                workspace=self._conversation_workspace(UUID(conversation_id)),
-                conversation_id=UUID(conversation_id),
-                agent_profile_id=self.profile_id,
-                secrets=self._secrets,
-                initial_message=SendMessageRequest(
-                    content=[TextContent(text=prompt)], run=True
+        try:
+            conversation = RemoteConversation.attach(
+                self._workspace, UUID(conversation_id), visualizer=None
+            )
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 404:
+                raise
+            additions = None
+            if restricted:
+                self.verify_restricted_launch_support()
+                fields = getattr(AgentLaunchAdditions, "model_fields", {})
+                required = {"allowed_tool_types", "allowed_skill_names", "skills"}
+                if AgentLaunchAdditions is None or not required <= fields.keys():
+                    raise RuntimeError(
+                        "The installed OpenHands SDK cannot enforce the required "
+                        "planning launch restrictions"
+                    )
+                additions = AgentLaunchAdditions(
+                    skills=skills,
+                    system_message_suffix_append=system_message_suffix,
+                    allowed_tool_types=(
+                        sorted(allowed_tool_types)
+                        if allowed_tool_types is not None
+                        else None
+                    ),
+                    allowed_skill_names=(
+                        sorted(allowed_skill_names)
+                        if allowed_skill_names is not None
+                        else None
+                    ),
+                )
+            conversation = RemoteConversation.create(
+                self._workspace,
+                StartConversationRequest(
+                    workspace=self._conversation_workspace(
+                        UUID(conversation_id), working_dir=workspace_path
+                    ),
+                    conversation_id=UUID(conversation_id),
+                    agent_profile_id=self.profile_id,
+                    secrets=self._secrets,
+                    max_iterations=max_iterations,
+                    agent_launch_additions=additions,
+                    initial_message=SendMessageRequest(
+                        content=[TextContent(text=prompt)], run=True
+                    ),
                 ),
-            ),
-            visualizer=None,
-        )
+                visualizer=None,
+            )
         conversation.close()
+
+    def assessment_snapshot(self, conversation_id):
+        """Return the completed response and the Skills the Agent invoked."""
+        if self._cloud:
+            raise RuntimeError(
+                "Cloud conversations do not expose verified Skill invocation "
+                "or restricted planning state"
+            )
+        headers = {"X-Session-API-Key": self.api_key}
+        base = f"{self.agent_url.rstrip('/')}/api/conversations/{conversation_id}"
+        try:
+            with urlopen(Request(base, headers=headers), timeout=90) as response:
+                info = json.load(response)
+        except HTTPError as exc:
+            if exc.code == 404:
+                return "missing", "", ()
+            raise
+        status = info.get("execution_status", "unknown")
+        if status != "finished":
+            return status, "", tuple(info.get("invoked_skills") or ())
+        with urlopen(
+            Request(base + "/agent_final_response", headers=headers), timeout=90
+        ) as response:
+            result = json.load(response)
+        return (
+            status,
+            result.get("response", ""),
+            tuple(info.get("invoked_skills") or ()),
+        )
 
 
 class ReviewCoordination:
