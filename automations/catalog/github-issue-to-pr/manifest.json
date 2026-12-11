@@ -103,9 +103,9 @@
       }
     },
     "bundle": {
-      "version": "1.2.7",
+      "version": "1.2.9",
       "entrypoint": ".venv/bin/python worker.py",
-      "setupScript": "setup.sh",
+      "setupScript": "task-assessment-setup.sh",
       "timeout": 300,
       "files": {
         "main.py": "skills/github-issue-to-pr/scripts/main.py",
@@ -113,7 +113,9 @@
         "github_client.py": "skills/github/scripts/github_client.py",
         "worker.py": "skills/github-issue-to-pr/scripts/worker.py",
         "setup.sh": "skills/github/scripts/automation-runtime/setup.sh",
-        "requirements.txt": "skills/github/scripts/automation-runtime/requirements.txt"
+        "requirements.txt": "skills/github/scripts/automation-runtime/requirements.txt",
+        "openhands_task_assessment-0.2.0-py3-none-any.whl": "skills/github/scripts/automation-runtime/openhands_task_assessment-0.2.0-py3-none-any.whl",
+        "task-assessment-setup.sh": "skills/github/scripts/automation-runtime/task-assessment-setup.sh"
       },
       "config": {
         "repos": "{{form.repositories}}",
@@ -129,5 +131,5 @@
     },
     "message": "Configure the repositories, trigger label, branch prefix, pull request mode, agent profile, and schedule. Task Understanding chooses between read-only planning and the existing implementation flow."
   },
-  "version": "1.2.7"
+  "version": "1.2.9"
 }

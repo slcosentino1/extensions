@@ -565,5 +565,5 @@ export function getAutomationCatalogEntry(
  */
 export function getAutomationBundleFiles(
   id: string,
-): Record<string, string> | undefined;
+): Record<string, string | { encoding: "base64"; content: string }> | undefined;
 export default AUTOMATION_CATALOG;

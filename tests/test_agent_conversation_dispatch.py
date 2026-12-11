@@ -192,7 +192,9 @@ def test_restricted_review_work_carries_launch_policy_and_repository_workspace(
             "plan this issue",
             skills=[Skill(name="implementation-planning", content="# Plan")],
             system_message_suffix="read-only",
-            allowed_tool_types=frozenset({"FinishTool", "GrepTool"}),
+            allowed_tool_types=frozenset(
+                {"FinishTool", "GlobTool", "GrepTool", "InvokeSkillTool"}
+            ),
             allowed_skill_names=frozenset({"implementation-planning"}),
             max_iterations=24,
             workspace_path=str(tmp_path / "repo"),
@@ -203,15 +205,66 @@ def test_restricted_review_work_carries_launch_policy_and_repository_workspace(
     assert request.max_iterations == 24
     assert request.agent_launch_additions.allowed_tool_types == [
         "FinishTool",
+        "GlobTool",
         "GrepTool",
+        "InvokeSkillTool",
     ]
     assert request.agent_launch_additions.allowed_skill_names == [
         "implementation-planning"
     ]
     assert request.agent_launch_additions.skills[0].name == "implementation-planning"
     assert request.agent_launch_additions.system_message_suffix_append == "read-only"
+    assert request.tool_module_qualnames == {
+        "glob": "openhands.tools.glob.definition",
+        "grep": "openhands.tools.grep.definition",
+    }
     verify_contract.assert_called_once_with("/openapi.json")
     conversation.close.assert_called_once_with()
+
+
+def test_task_understanding_allowlist_does_not_load_planning_tool_modules(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(agent_conversation, "_register_tools", lambda: None)
+    monkeypatch.setenv("WORKSPACE_BASE", str(tmp_path))
+    workspace = MagicMock()
+    workspace.__enter__.return_value = workspace
+    workspace.working_dir = str(tmp_path)
+    workspace.get_secrets.return_value = {}
+    monkeypatch.setattr(agent_conversation, "RemoteWorkspace", lambda **_: workspace)
+    missing = agent_conversation.httpx.HTTPStatusError(
+        "missing", request=MagicMock(), response=MagicMock(status_code=404)
+    )
+    monkeypatch.setattr(
+        agent_conversation.RemoteConversation,
+        "attach",
+        MagicMock(side_effect=missing),
+    )
+    create = MagicMock(return_value=MagicMock())
+    monkeypatch.setattr(agent_conversation.RemoteConversation, "create", create)
+    monkeypatch.setattr(
+        agent_conversation.AgentConversationDispatcher,
+        "_agent_server_get",
+        MagicMock(return_value=_restricted_launch_openapi()),
+    )
+
+    with _dispatcher(monkeypatch) as dispatcher:
+        dispatcher.start_review_work(
+            "22222222-2222-4222-8222-222222222223",
+            "repo:issue:51:assessment",
+            "assess this issue",
+            skills=[Skill(name="task-understanding", content="# Understand")],
+            allowed_tool_types=frozenset({"FinishTool", "InvokeSkillTool"}),
+            allowed_skill_names=frozenset({"task-understanding"}),
+        )
+
+    request = create.call_args.args[1]
+    assert request.tool_module_qualnames == {}
+    assert request.agent_launch_additions.allowed_tool_types == [
+        "FinishTool",
+        "InvokeSkillTool",
+    ]
+    assert request.agent_launch_additions.allowed_skill_names == ["task-understanding"]
 
 
 def test_restricted_review_work_fails_closed_when_server_contract_lacks_allowlists(

@@ -43,6 +43,13 @@ _CLOUD_POLL_SECONDS = 3
 # same way every time would be re-run on every scan.
 _MAX_ERROR_RETRIES = 2
 
+# Tool modules are loaded by the Agent Server for each conversation. Keep this
+# launch registry limited to the two read-only tools used by Planning.
+_RESTRICTED_TOOL_MODULES = {
+    "GlobTool": ("openhands.tools.glob", "GlobTool"),
+    "GrepTool": ("openhands.tools.grep", "GrepTool"),
+}
+
 
 def _register_tools() -> None:
     """Register tool models needed to deserialize an attached agent."""
@@ -595,6 +602,7 @@ class AgentConversationDispatcher:
             if exc.response.status_code != 404:
                 raise
             additions = None
+            tool_module_qualnames = {}
             if restricted:
                 self.verify_restricted_launch_support()
                 fields = getattr(AgentLaunchAdditions, "model_fields", {})
@@ -618,6 +626,19 @@ class AgentConversationDispatcher:
                         else None
                     ),
                 )
+                for tool_type, (module_name, class_name) in (
+                    _RESTRICTED_TOOL_MODULES.items()
+                ):
+                    if tool_type not in (allowed_tool_types or ()):
+                        continue
+                    try:
+                        module = __import__(module_name, fromlist=[class_name])
+                        tool_class = getattr(module, class_name)
+                    except (ImportError, AttributeError) as exc:
+                        raise RuntimeError(
+                            f"The planning tool {tool_type} is unavailable"
+                        ) from exc
+                    tool_module_qualnames[tool_class.name] = tool_class.__module__
             conversation = RemoteConversation.create(
                 self._workspace,
                 StartConversationRequest(
@@ -628,6 +649,7 @@ class AgentConversationDispatcher:
                     agent_profile_id=self.profile_id,
                     secrets=self._secrets,
                     max_iterations=max_iterations,
+                    tool_module_qualnames=tool_module_qualnames,
                     agent_launch_additions=additions,
                     initial_message=SendMessageRequest(
                         content=[TextContent(text=prompt)], run=True

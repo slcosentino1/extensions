@@ -4,12 +4,7 @@ The GitHub Developer and Reviewer bundles run in the Agent Server workspace,
 separate from the Automation service's Python environment. This directory pins
 the SDK and tool packages required by those bundle workers. The issue-to-PR
 bundle also pins the Platform Task Assessment package used to infer planning or
-implementation and to publish read-only plans. That wheel is hosted by the
-private `slcosentino1/openhands-engineering-platform` fork. `setup.sh` uses the
-configured GitHub token secret to download the release asset through the GitHub
-API, verifies its SHA-256, and installs it from a temporary local wheel. The
-token therefore needs read access to that private repository as well as the
-issue repository.
+implementation and to publish read-only plans. The exact Platform wheel is stored beside the runtime lock files, inlined into the relevant automation bundles, and verified by `setup.sh` against its pinned SHA-256 before installation. The bundle installer does not download it from a private release or require a GitHub credential for package access.
 
 `pyproject.toml` is the dependency source, `uv.lock` records the complete
 resolution, and `requirements.txt` is the hash-pinned file installed by each
@@ -30,9 +25,4 @@ uv export \
   --output-file skills/github/scripts/automation-runtime/requirements.txt
 ```
 
-For a private direct wheel, download the exact release asset with `gh release download`,
-resolve the lock using that local wheel, and record its canonical release URL
-in `uv.lock` and `requirements.txt` with the published SHA-256. Do not commit a
-temporary path or embed a credential in either file. Update the download tag,
-asset filename, and digest in `setup.sh` at the same time as the dependency pin,
-and preserve `--require-hashes` in installation.
+For Task Assessment, commit the reviewed wheel beside this runtime configuration, keep its relative path and SHA-256 in `pyproject.toml`, `uv.lock`, and `requirements.txt`, and add it to each bundle that uses this shared installer. The installer verifies the bytes before creating the environment and installs with `--require-hashes`. Keep the wheel filename and digest synchronized across those files and the bundle manifests.

@@ -1827,7 +1827,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "openhands-sdk", url = "https://github.com/slcosentino1/software-agent-sdk/releases/download/v1.69.0/openhands_sdk-1.69.0-py3-none-any.whl" },
-    { name = "openhands-task-assessment", extras = ["agent"], url = "https://github.com/slcosentino1/openhands-engineering-platform/releases/download/task-assessment-v0.2.0/openhands_task_assessment-0.2.0-py3-none-any.whl" },
+    { name = "openhands-task-assessment", extras = ["agent"], path = "openhands_task_assessment-0.2.0-py3-none-any.whl" },
     { name = "openhands-tools", url = "https://github.com/slcosentino1/software-agent-sdk/releases/download/v1.69.0/openhands_tools-1.69.0-py3-none-any.whl" },
 ]
 
@@ -1892,12 +1892,12 @@ provides-extras = ["boto3", "toolshield", "vertex"]
 [[package]]
 name = "openhands-task-assessment"
 version = "0.2.0"
-source = { url = "https://github.com/slcosentino1/openhands-engineering-platform/releases/download/task-assessment-v0.2.0/openhands_task_assessment-0.2.0-py3-none-any.whl" }
+source = { path = "openhands_task_assessment-0.2.0-py3-none-any.whl" }
 dependencies = [
     { name = "jsonschema" },
 ]
 wheels = [
-    { url = "https://github.com/slcosentino1/openhands-engineering-platform/releases/download/task-assessment-v0.2.0/openhands_task_assessment-0.2.0-py3-none-any.whl", hash = "sha256:7359774c7a37c86c109e7820023d528fc8e206ae384170a415b90febd7baa93a" },
+    { filename = "openhands_task_assessment-0.2.0-py3-none-any.whl", hash = "sha256:7359774c7a37c86c109e7820023d528fc8e206ae384170a415b90febd7baa93a" },
 ]
 
 [package.optional-dependencies]

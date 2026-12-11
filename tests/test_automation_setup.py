@@ -18,6 +18,7 @@ keeps OpenHands/agent-canvas and OpenHands/automation building against the same
 contract.
 """
 
+import base64
 import json
 import re
 import subprocess
@@ -1065,7 +1066,19 @@ def test_bundle_files_exist_and_are_inlined(entry_path: Path) -> None:
     assert set(inlined) >= {entry["id"]}
     for packed_path, source in bundle["files"].items():
         assert (ROOT / source).is_file(), f"{source} does not exist"
-        assert inlined[entry["id"]][packed_path] == (ROOT / source).read_text()
+        source_bytes = (ROOT / source).read_bytes()
+        try:
+            text = source_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            text = None
+        actual = inlined[entry["id"]][packed_path]
+        if text is not None and text.encode("utf-8") == source_bytes:
+            assert actual == text
+        else:
+            assert actual == {
+                "encoding": "base64",
+                "content": base64.b64encode(source_bytes).decode("ascii"),
+            }
 
     # The entrypoint has to name something the tarball actually contains.
     packed = set(bundle["files"]) | {"config.json"}

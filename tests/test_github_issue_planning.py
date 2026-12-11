@@ -97,6 +97,51 @@ def test_non_plan_classification_keeps_the_existing_issue_to_pr_route(
     run._repository_workspace.assert_not_called()
 
 
+def test_issue_number_allowlist_skips_an_issue_before_assessment(
+    tmp_path, monkeypatch, capsys
+):
+    module, run, issue = _issue_worker(tmp_path, monkeypatch)
+    run.config["issue_number_allowlist"] = [52]
+    run._task_assessment_runtime = Mock(
+        side_effect=AssertionError("a non-allowlisted Issue must not launch an Agent")
+    )
+
+    run._route_ready_issue(issue, 10, "main", "base-sha")
+
+    run._task_assessment_runtime.assert_not_called()
+    run._submit.assert_not_called()
+    assert (
+        '"disposition": "issue_number_not_allowlisted"'
+        in capsys.readouterr().out
+    )
+
+
+def test_planning_only_issue_does_not_start_developer_on_execute(
+    tmp_path, monkeypatch, capsys
+):
+    module, run, issue = _issue_worker(tmp_path, monkeypatch)
+    run.config["planning_only_issue_numbers"] = [51]
+    assessment = SimpleNamespace(
+        assessment=SimpleNamespace(next_action=SimpleNamespace(value="execute"))
+    )
+    monkeypatch.setattr(module.agent_conversation, "_kv_request", lambda *_: None)
+    run._task_assessment_runtime = lambda *_: _runtime(assessment)
+    monkeypatch.setitem(
+        sys.modules,
+        "task_assessment",
+        SimpleNamespace(assess_task=lambda *_: assessment),
+    )
+
+    run._route_ready_issue(issue, 10, "main", "base-sha")
+
+    run._submit.assert_not_called()
+    run._repository_workspace.assert_not_called()
+    assert (
+        '"disposition": "planning_only_guard_blocked_execute"'
+        in capsys.readouterr().out
+    )
+
+
 @pytest.mark.parametrize(
     "next_action", ["investigate", "propose", "clarify", "needs_approval"]
 )

@@ -53,7 +53,11 @@ for (const { entry } of automations) {
         `${entry.id}: bundle file "${packedPath}" names ${source}, which is outside skills/, plugins/, or automations/`,
       );
     }
-    bundles[entry.id][packedPath] = await readFile(path.join(root, source), "utf8");
+    const contents = await readFile(path.join(root, source));
+    const text = contents.toString("utf8");
+    bundles[entry.id][packedPath] = Buffer.from(text, "utf8").equals(contents)
+      ? text
+      : { encoding: "base64", content: contents.toString("base64") };
   }
 }
 

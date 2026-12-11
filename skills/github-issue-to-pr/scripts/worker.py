@@ -178,7 +178,33 @@ class IssueToPR(GitHubRepository):
         checkout.chmod(0o700)
         temporary.cleanup()
 
+    def _configured_issue_numbers(self, key, default=None):
+        """Read a validated, optional Issue-number scope from the bundle config."""
+        value = self.config.get(key, default)
+        if value is None:
+            return None
+        if (
+            not isinstance(value, list)
+            or any(type(number) is not int or number < 1 for number in value)
+            or len(set(value)) != len(value)
+        ):
+            raise ValueError(f"{key} must be a list of unique positive Issue numbers")
+        return frozenset(value)
+
     def _route_ready_issue(self, issue, repository_id, base_branch, base_sha):
+        issue_allowlist = self._configured_issue_numbers("issue_number_allowlist")
+        if issue_allowlist is not None and issue["number"] not in issue_allowlist:
+            print(
+                json.dumps(
+                    {
+                        "repository": self.repository,
+                        "issue": issue["number"],
+                        "disposition": "issue_number_not_allowlisted",
+                    }
+                ),
+                flush=True,
+            )
+            return
         cache_key = self._plan_cache_key(issue)
         if agent_conversation._kv_request(cache_key, "GET"):
             print(
@@ -207,6 +233,21 @@ class IssueToPR(GitHubRepository):
         assessment = assess_task(interpreter, request, initial_environment)
         next_action = assessment.assessment.next_action.value
         if next_action == "execute":
+            planning_only = self._configured_issue_numbers(
+                "planning_only_issue_numbers", []
+            )
+            if issue["number"] in planning_only:
+                print(
+                    json.dumps(
+                        {
+                            "repository": self.repository,
+                            "issue": issue["number"],
+                            "disposition": "planning_only_guard_blocked_execute",
+                        }
+                    ),
+                    flush=True,
+                )
+                return
             self._submit(
                 repository_id,
                 issue,
@@ -432,6 +473,10 @@ class IssueToPR(GitHubRepository):
     def run(self):
         trigger_label = self.config.get("trigger_label", workflow.TRIGGER_LABEL)
         branch_prefix = self.config.get("branch_prefix", workflow.BRANCH_PREFIX)
+        issue_allowlist = self._configured_issue_numbers("issue_number_allowlist")
+        planning_only = self._configured_issue_numbers(
+            "planning_only_issue_numbers", []
+        )
         repository = self.gh("GET", "")
         repository_id = repository["id"]
         base_branch = self.config.get("base_branch") or repository["default_branch"]
@@ -445,11 +490,25 @@ class IssueToPR(GitHubRepository):
                 re.escape(branch_prefix) + r"-(\d+)", pr["head"]["ref"]
             )
             if match:
-                issue_prs[int(match[1])] = pr
+                issue_number = int(match[1])
+                if issue_allowlist is None or issue_number in issue_allowlist:
+                    issue_prs[issue_number] = pr
 
         for issue_number, pr in sorted(issue_prs.items()):
             issue = issues.get(issue_number)
             if issue is None:
+                continue
+            if issue_number in planning_only:
+                print(
+                    json.dumps(
+                        {
+                            "repository": self.repository,
+                            "issue": issue_number,
+                            "disposition": "planning_only_guard_skipped_existing_pr",
+                        }
+                    ),
+                    flush=True,
+                )
                 continue
             if self.statuses(pr["head"]["sha"]).get("software-factory/review") not in {
                 "failure",
@@ -469,6 +528,7 @@ class IssueToPR(GitHubRepository):
             issue
             for issue in issues.values()
             if issue["number"] not in issue_prs
+            and (issue_allowlist is None or issue["number"] in issue_allowlist)
             and trigger_label in {label["name"] for label in issue.get("labels", [])}
             and self.dependencies_complete(issue)
         ]
