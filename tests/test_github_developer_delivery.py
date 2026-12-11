@@ -2,6 +2,7 @@
 
 from unittest.mock import Mock
 
+import pytest
 from github_automation_helpers import worker
 
 
@@ -19,6 +20,18 @@ def _developer(tmp_path, monkeypatch):
     run.dispatcher = Mock()
     run.dependencies_complete = lambda issue: True
     run.statuses = lambda sha: {}
+
+    # Keep these delivery contracts focused on the existing Developer path;
+    # Task Understanding routing is covered in test_github_issue_planning.py.
+    run._route_ready_issue = lambda issue, repository_id, base_branch, base_sha: (
+        run._submit(
+            repository_id,
+            issue,
+            f"{run.config['branch_prefix']}-{issue['number']}",
+            base_branch,
+            base_sha,
+        )
+    )
     return module, run
 
 
@@ -164,8 +177,11 @@ def test_developer_continues_after_one_submission_fails(tmp_path, monkeypatch):
     )
     run.dispatcher.deliver = submit
 
-    run.run()
+    with pytest.raises(RuntimeError, match="#1.*unavailable"):
+        run.run()
 
+    # The rest of the poll runs before its aggregate failure is raised, so one
+    # transient Issue error does not starve later eligible work.
     assert [call.kwargs["subject"] for call in submit.call_args_list] == [
         "55:issue:1",
         "55:issue:2",

@@ -152,7 +152,8 @@
         "worker.py": "skills/github-pr-reviewer/scripts/worker.py",
         "publication.py": "skills/github-pr-reviewer/scripts/publication.py",
         "setup.sh": "skills/github/scripts/automation-runtime/setup.sh",
-        "requirements.txt": "skills/github/scripts/automation-runtime/requirements.txt"
+        "requirements.txt": "skills/github/scripts/automation-runtime/requirements.txt",
+        "openhands_task_assessment-0.2.0-py3-none-any.whl": "skills/github/scripts/automation-runtime/openhands_task_assessment-0.2.0-py3-none-any.whl"
       },
       "config": {
         "repos": "{{form.repositories}}",

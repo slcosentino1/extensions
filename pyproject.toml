@@ -23,7 +23,8 @@ packages = ["python/openhands_extensions"]
 test = [
     "pytest>=8.0",
     "requests>=2.31",
-    "openhands-sdk>=0.3",
+    "openhands-sdk @ https://github.com/slcosentino1/software-agent-sdk/releases/download/v1.69.0/openhands_sdk-1.69.0-py3-none-any.whl#sha256=abe20c09beea3d1a7c87083eba8cd984c3d5b845f9919778cc2d40787e667ab9",
+    "openhands-tools @ https://github.com/slcosentino1/software-agent-sdk/releases/download/v1.69.0/openhands_tools-1.69.0-py3-none-any.whl#sha256=8a1cac42da801b907066731de010870514464ff00a06b0b010dceb5faa838b0f",
     "jsonschema>=4.23",
     "jmespath>=1.0",
 ]

@@ -205,7 +205,10 @@ Two things follow from the archetype rather than being stated:
   its skill and this catalog, and a second copy would drift. `npm run
   build:automations` inlines the contents into `automations/bundle-index.js`,
   which is what `getAutomationBundleFiles(id)` returns - a host packing the
-  archive has the published package, not this repository.
+  archive has the published package, not this repository. Text files are
+  returned as strings; binary files are returned as
+  `{ encoding: "base64", content }` and must be decoded to bytes before they
+  are added to the tarball.
 - **`config` is the bundle's `prompt`.** Everything else in the create request is
   read off the form; only the entry knows which key of its own script each field
   fills. The script reads that file over its own defaults, so the agent-driven

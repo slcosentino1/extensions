@@ -15,7 +15,7 @@ def worker(name, tmp_path, monkeypatch):
     bundle = tmp_path / name
     bundle.mkdir()
     for filename, source in manifest["setup"]["bundle"]["files"].items():
-        (bundle / filename).write_text((ROOT / source).read_text())
+        (bundle / filename).write_bytes((ROOT / source).read_bytes())
     for module in (
         "agent_conversation",
         "main",

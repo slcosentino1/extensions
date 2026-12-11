@@ -1,10 +1,9 @@
 ---
 name: github-issue-to-pr
 description: >
-  Create an automation that implements GitHub issues when a configurable
-  trigger label is applied. Polls one or more repositories deterministically,
-  clones the default branch, starts one OpenHands conversation per label event,
-  then commits, pushes, and opens the pull request itself.
+  Create an automation that classifies labelled GitHub issues with Task
+  Understanding, publishes a read-only implementation plan when appropriate,
+  and otherwise implements the issue and opens a pull request.
 triggers:
   - /issue-to-pr:setup
 ---
@@ -19,14 +18,39 @@ stable conversation using the selected agent profile. The manual upload flow
 below remains for existing deployments and is deprecated for new installations.
 
 Create a cron automation that watches one or more GitHub repositories for issues
-with a trigger label, starts an OpenHands conversation once per label event with
-the repository's default branch already checked out, and opens a pull request
-with whatever the agent produced.
+with a trigger label and classifies each eligible issue with the existing Task
+Understanding capability. When it recommends `plan`, the worker investigates a
+temporary read-only repository archive and publishes a concrete plan on the
+original issue. Only an `execute` decision enters the existing implementation
+and pull-request workflow; decisions requiring investigation, clarification, or
+approval are deferred without starting a Developer conversation.
 
-The automation script is deterministic: issue discovery, label-event tracking,
-state persistence, the clone, the branch, the commit, the push, the pull request,
-the issue comments, and the clone's removal are all handled in Python. The LLM is
-invoked only to write the code.
+The automation script owns issue discovery, dispatch state, repository archive
+mounting, plan publication, branch and pull-request recovery, and cleanup. The
+existing OpenHands profile handles interpretation, repository investigation,
+and implementation work.
+
+## Planning issues
+
+Task Understanding infers whether the requested outcome calls for a plan. The
+worker does not require a planning label or a special issue template. If it
+recommends `plan`, the worker mounts a temporary archive at the scanned base
+commit and starts the existing configured OpenHands Agent Profile with the
+packaged `implementation-planning` Skill. That conversation can use only
+repository listing and search, Skill invocation, and completion. Terminal,
+file-editor, Git, MCP, commit, and pull-request tools are excluded. A validated
+plan comment on the original issue lists proposed files and changes, ordered
+steps and dependencies, external dependencies, risks, open questions, and
+acceptance criteria. Before allowing either restricted assessment or planning,
+the dispatcher checks that the Agent Server OpenAPI contract exposes both tool
+and Skill allowlists; it fails closed if either is missing.
+
+Planning requires the bundle's hash-pinned SDK and Task Assessment wheels plus
+an Agent Server that enforces per-conversation tool and Skill allowlists. Before
+starting any restricted conversation, the dispatcher checks that both fields
+are present in the server's OpenAPI contract and fails closed when they are not.
+OpenHands Cloud also fails closed for planning until its API can enforce the same
+restrictions.
 
 The agent is told **which** issue to implement, not what it says. It fetches the
 description, the discussion, and whatever they link to itself, so nothing in the

@@ -6,6 +6,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 import agent_conversation
 import github_client
 import pytest
+from openhands.sdk.skills import Skill
 from openhands.sdk.conversation.state import ConversationExecutionStatus
 from openhands.sdk.secret import LookupSecret
 
@@ -20,6 +21,21 @@ def _dispatcher(monkeypatch):
         "AUTOMATION_EVENT_PAYLOAD", json.dumps({"automation_id": "automation-1"})
     )
     return agent_conversation.AgentConversationDispatcher()
+
+
+def _restricted_launch_openapi():
+    return {
+        "components": {
+            "schemas": {
+                "AgentLaunchAdditions": {
+                    "properties": {
+                        "allowed_tool_types": {},
+                        "allowed_skill_names": {},
+                    }
+                }
+            }
+        }
+    }
 
 
 def _state_key(subject):
@@ -116,6 +132,14 @@ def test_review_work_uses_configured_local_workspace(monkeypatch, tmp_path):
     remote_workspace = MagicMock(return_value=workspace)
     monkeypatch.setattr(agent_conversation, "RemoteWorkspace", remote_workspace)
     conversation = MagicMock()
+    missing = agent_conversation.httpx.HTTPStatusError(
+        "missing", request=MagicMock(), response=MagicMock(status_code=404)
+    )
+    monkeypatch.setattr(
+        agent_conversation.RemoteConversation,
+        "attach",
+        MagicMock(side_effect=missing),
+    )
     create = MagicMock(return_value=conversation)
     monkeypatch.setattr(agent_conversation.RemoteConversation, "create", create)
 
@@ -129,7 +153,180 @@ def test_review_work_uses_configured_local_workspace(monkeypatch, tmp_path):
         host="http://agent", api_key="session", working_dir=str(tmp_path)
     )
     assert request.workspace.working_dir == str(tmp_path)
+    assert dispatcher.profile_is_explicit is True
     conversation.close.assert_called_once_with()
+
+
+def test_restricted_review_work_carries_launch_policy_and_repository_workspace(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(agent_conversation, "_register_tools", lambda: None)
+    monkeypatch.setenv("WORKSPACE_BASE", str(tmp_path))
+    workspace = MagicMock()
+    workspace.__enter__.return_value = workspace
+    workspace.working_dir = str(tmp_path)
+    workspace.get_secrets.return_value = {}
+    monkeypatch.setattr(agent_conversation, "RemoteWorkspace", lambda **_: workspace)
+    missing = agent_conversation.httpx.HTTPStatusError(
+        "missing", request=MagicMock(), response=MagicMock(status_code=404)
+    )
+    monkeypatch.setattr(
+        agent_conversation.RemoteConversation,
+        "attach",
+        MagicMock(side_effect=missing),
+    )
+    conversation = MagicMock()
+    create = MagicMock(return_value=conversation)
+    monkeypatch.setattr(agent_conversation.RemoteConversation, "create", create)
+    verify_contract = MagicMock(return_value=_restricted_launch_openapi())
+    monkeypatch.setattr(
+        agent_conversation.AgentConversationDispatcher,
+        "_agent_server_get",
+        verify_contract,
+    )
+
+    with _dispatcher(monkeypatch) as dispatcher:
+        dispatcher.start_review_work(
+            "22222222-2222-4222-8222-222222222222",
+            "repo:issue:51:plan",
+            "plan this issue",
+            skills=[Skill(name="implementation-planning", content="# Plan")],
+            system_message_suffix="read-only",
+            allowed_tool_types=frozenset(
+                {"FinishTool", "GlobTool", "GrepTool", "InvokeSkillTool"}
+            ),
+            allowed_skill_names=frozenset({"implementation-planning"}),
+            max_iterations=24,
+            workspace_path=str(tmp_path / "repo"),
+        )
+
+    request = create.call_args.args[1]
+    assert request.workspace.working_dir == str(tmp_path / "repo")
+    assert request.max_iterations == 24
+    assert request.agent_launch_additions.allowed_tool_types == [
+        "FinishTool",
+        "GlobTool",
+        "GrepTool",
+        "InvokeSkillTool",
+    ]
+    assert request.agent_launch_additions.allowed_skill_names == [
+        "implementation-planning"
+    ]
+    assert request.agent_launch_additions.skills[0].name == "implementation-planning"
+    assert request.agent_launch_additions.system_message_suffix_append == "read-only"
+    assert request.tool_module_qualnames == {
+        "glob": "openhands.tools.glob.definition",
+        "grep": "openhands.tools.grep.definition",
+    }
+    verify_contract.assert_called_once_with("/openapi.json")
+    conversation.close.assert_called_once_with()
+
+
+def test_task_understanding_allowlist_does_not_load_planning_tool_modules(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(agent_conversation, "_register_tools", lambda: None)
+    monkeypatch.setenv("WORKSPACE_BASE", str(tmp_path))
+    workspace = MagicMock()
+    workspace.__enter__.return_value = workspace
+    workspace.working_dir = str(tmp_path)
+    workspace.get_secrets.return_value = {}
+    monkeypatch.setattr(agent_conversation, "RemoteWorkspace", lambda **_: workspace)
+    missing = agent_conversation.httpx.HTTPStatusError(
+        "missing", request=MagicMock(), response=MagicMock(status_code=404)
+    )
+    monkeypatch.setattr(
+        agent_conversation.RemoteConversation,
+        "attach",
+        MagicMock(side_effect=missing),
+    )
+    create = MagicMock(return_value=MagicMock())
+    monkeypatch.setattr(agent_conversation.RemoteConversation, "create", create)
+    monkeypatch.setattr(
+        agent_conversation.AgentConversationDispatcher,
+        "_agent_server_get",
+        MagicMock(return_value=_restricted_launch_openapi()),
+    )
+
+    with _dispatcher(monkeypatch) as dispatcher:
+        dispatcher.start_review_work(
+            "22222222-2222-4222-8222-222222222223",
+            "repo:issue:51:assessment",
+            "assess this issue",
+            skills=[Skill(name="task-understanding", content="# Understand")],
+            allowed_tool_types=frozenset({"FinishTool", "InvokeSkillTool"}),
+            allowed_skill_names=frozenset({"task-understanding"}),
+        )
+
+    request = create.call_args.args[1]
+    assert request.tool_module_qualnames == {}
+    assert request.agent_launch_additions.allowed_tool_types == [
+        "FinishTool",
+        "InvokeSkillTool",
+    ]
+    assert request.agent_launch_additions.allowed_skill_names == ["task-understanding"]
+
+
+def test_restricted_review_work_fails_closed_when_server_contract_lacks_allowlists(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(agent_conversation, "_register_tools", lambda: None)
+    monkeypatch.setenv("WORKSPACE_BASE", str(tmp_path))
+    workspace = MagicMock()
+    workspace.__enter__.return_value = workspace
+    workspace.working_dir = str(tmp_path)
+    workspace.get_secrets.return_value = {}
+    monkeypatch.setattr(agent_conversation, "RemoteWorkspace", lambda **_: workspace)
+    missing = agent_conversation.httpx.HTTPStatusError(
+        "missing", request=MagicMock(), response=MagicMock(status_code=404)
+    )
+    monkeypatch.setattr(
+        agent_conversation.RemoteConversation, "attach", MagicMock(side_effect=missing)
+    )
+    create = MagicMock()
+    monkeypatch.setattr(agent_conversation.RemoteConversation, "create", create)
+    monkeypatch.setattr(
+        agent_conversation.AgentConversationDispatcher,
+        "_agent_server_get",
+        lambda *_: {"components": {"schemas": {"AgentLaunchAdditions": {"properties": {}}}}},
+    )
+
+    with _dispatcher(monkeypatch) as dispatcher:
+        with pytest.raises(RuntimeError, match="cannot enforce restricted launches"):
+            dispatcher.start_review_work(
+                "22222222-2222-4222-8222-222222222222",
+                "repo:issue:51:plan",
+                "plan this issue",
+                skills=[Skill(name="implementation-planning", content="# Plan")],
+                allowed_tool_types=frozenset({"GrepTool"}),
+                allowed_skill_names=frozenset({"implementation-planning"}),
+                workspace_path=str(tmp_path / "repo"),
+            )
+
+    create.assert_not_called()
+
+
+def test_restricted_review_work_reuses_existing_conversation(monkeypatch, tmp_path):
+    monkeypatch.setattr(agent_conversation, "_register_tools", lambda: None)
+    monkeypatch.setenv("WORKSPACE_BASE", str(tmp_path))
+    workspace = MagicMock()
+    workspace.__enter__.return_value = workspace
+    workspace.working_dir = str(tmp_path)
+    workspace.get_secrets.return_value = {}
+    monkeypatch.setattr(agent_conversation, "RemoteWorkspace", lambda **_: workspace)
+    existing = MagicMock()
+    attach = MagicMock(return_value=existing)
+    create = MagicMock()
+    monkeypatch.setattr(agent_conversation.RemoteConversation, "attach", attach)
+    monkeypatch.setattr(agent_conversation.RemoteConversation, "create", create)
+
+    with _dispatcher(monkeypatch) as dispatcher:
+        dispatcher.start_review_work(
+            "22222222-2222-4222-8222-222222222222", "subject", "prompt"
+        )
+
+    create.assert_not_called()
+    existing.close.assert_called_once_with()
 
 
 def test_known_subject_resumes_once_per_delivery(monkeypatch):
@@ -474,6 +671,24 @@ def test_cloud_run_starts_a_new_subject_with_the_selected_profile(monkeypatch):
     [started] = cloud.started
     assert started["profile"] == "11111111-1111-4111-8111-111111111111"
     assert state[_state_key("repo:pr:7")]["conversation_id"] == started["id"]
+
+
+def test_cloud_planning_fails_closed_when_restrictions_are_requested(monkeypatch):
+    cloud = _FakeCloud()
+    dispatcher = _cloud_dispatcher(monkeypatch, cloud)
+
+    with pytest.raises(RuntimeError, match="cannot enforce per-conversation"):
+        dispatcher.start_review_work(
+            "22222222-2222-4222-8222-222222222222",
+            "repo:issue:51:plan",
+            "plan the issue",
+            skills=[Skill(name="implementation-planning", content="# Plan")],
+            allowed_tool_types=frozenset({"GrepTool"}),
+            allowed_skill_names=frozenset({"implementation-planning"}),
+            workspace_path="/workspace/repo",
+        )
+
+    assert cloud.started == []
 
 
 def test_cloud_run_does_not_start_a_second_conversation_while_one_is_starting(
