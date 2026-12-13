@@ -159,6 +159,12 @@ def test_async_publish_and_stop(runner):
     assert len(reviews) == len(starts) == 1
 
 
+def test_structured_prompt_uses_repository_review_tone(runner):
+    run, pr, _, _ = runner
+    run.config["review_tone"] = "friendly"
+    assert "constructive, encouraging" in publication.structured_prompt(run, pr, "initial")
+
+
 @pytest.mark.parametrize("failure", ["missing", "error"])
 def test_unavailable_metadata_cannot_persist_agent_written_attribution(runner, kv, failure):
     run, pr, reviews, starts = runner
@@ -256,7 +262,7 @@ def test_self_authored_pr_is_rejected_before_starting_or_publication(runner, kv)
 
 
 @pytest.mark.parametrize("event", [None, {"repository": {"full_name": "elsewhere/repo"}}])
-def test_worker_reconciles_before_event_or_scan_selection(runner, tmp_path, monkeypatch, event):
+def test_worker_reconciles_only_for_a_matching_event_or_scheduled_scan(runner, tmp_path, monkeypatch, event):
     from github_automation_helpers import worker
 
     run, pr, reviews, starts = runner
@@ -272,7 +278,28 @@ def test_worker_reconciles_before_event_or_scan_selection(runner, tmp_path, monk
     actual.gh_pages = lambda path: [pr] if path == "/pulls?state=open" else []
     actual._event_payload = lambda: event
     actual.run()
-    assert len(reviews) == 1
+    assert len(reviews) == (1 if event is None else 0)
+
+
+def test_same_pr_and_head_in_two_repositories_publish_independently(runner, kv):
+    import copy
+
+    run, pr, reviews, starts = runner
+    first = publication.StructuredReviews(run)
+    other = copy.copy(run)
+    other.repository = "Owner/Another"
+    second = publication.StructuredReviews(other)
+    assert first.advance(pr, start=True)["disposition"] == "created"
+    assert second.advance(pr, start=True)["disposition"] == "created"
+    assert starts[0][0] != starts[1][0]
+    assert first.advance(pr)["disposition"] == "published"
+    assert second.advance(pr)["disposition"] == "published"
+    for _ in range(2):
+        assert first.advance(pr, start=True)["disposition"] == "deduplicated"
+        assert second.advance(pr, start=True)["disposition"] == "deduplicated"
+    assert len(reviews) == len(starts) == 2
+    markers = [review["body"].split("<!-- openhands-review-work:")[1].split(" -->")[0] for review in reviews]
+    assert markers[0] != markers[1]
 
 
 def test_final_response_transport(monkeypatch):
