@@ -95,6 +95,81 @@ This skill is activated by:
   least two repository collaborators so a maintainer can author a PR without
   leaving the handoff roster empty.
 
+## Shared repository registry
+
+Reviewer bundle **1.12.0** accepts a `repositories` array in its rendered
+`config.json`. Each entry names one independent GitHub repository. A single
+Automation and Reviewer profile can serve the whole array:
+
+```json
+{
+  "github_token_secret": "GITHUB_REVIEWER_TOKEN",
+  "require_explicit_github_token": true,
+  "max_new_per_run": 2,
+  "repositories": [
+    {
+      "id": "project-one",
+      "repository": "example-org/project-one",
+      "enabled": true,
+      "labels": {"pull_request": "review-one"},
+      "reviewer_login": "example-review-bot",
+      "secret_refs": {"reviewer": "GITHUB_REVIEWER_TOKEN"},
+      "review": {"review_tone": "concise", "maintainers": "alice,bob"}
+    },
+    {
+      "id": "project-two",
+      "repository": "example-org/project-two",
+      "enabled": true,
+      "labels": {"pull_request": "review-two"},
+      "reviewer_login": "example-review-bot",
+      "review": {"review_tone": "thorough", "maintainers": "carol,dave"}
+    }
+  ]
+}
+```
+
+IDs must be unique lowercase identifiers; GitHub repository names must be
+unique ignoring case. Entries require an explicit boolean `enabled`, a
+`labels.pull_request`, and a `reviewer_login`. Additional Platform registry
+fields such as the Issue label, branch policy, and Developer secret reference
+are accepted and remain available to their owning workers.
+
+The optional `review` object supports `review_tone` (`concise`, `thorough`, or
+`friendly`) and comma-separated `maintainers`. Omitted review settings inherit
+the top-level values. The label controls label-triggered reviews; existing
+requested-review and scheduled discovery behavior also applies. The global
+`max_new_per_run` budget spans all repositories. Registry settings never change
+module globals, so a queued review retains the policy of its source repository.
+
+The entire array is validated before scanning. Disabled entries are skipped;
+an invalid entry or duplicate stops the scan. All entries use the shared
+Reviewer credential, which must have access to every enabled repository and
+authenticate as its configured `reviewer_login`. If `secret_refs.reviewer` is
+present, it must match the selected top-level (or CLI) secret name. Registry
+mode always requires that explicit secret and never falls back to a connected
+account.
+
+Webhook events for unknown or disabled repositories are ignored before GitHub
+operations, including pending publication reconciliation. Malformed event
+payloads fail instead of becoming scheduled scans. Supplied PR base-repository
+metadata must match the configured repository; a fork head is still allowed.
+Scheduled scans and events for matching repositories reconcile pending work.
+
+Scan cursors, delegated conversation subjects, and structured publication
+records and markers remain scoped to their source repository and PR. Equal PR
+numbers and head SHAs in different repositories cannot share a publication.
+Both default agent publication and optional structured worker publication use
+the existing publication protocol; this config does not enable structured
+publication automatically.
+
+Legacy `repos: ["owner/repo"]` and single `repository` configurations remain
+supported with their shared top-level settings. When `repositories` is present,
+it is authoritative and does not fall back to legacy fields. The catalog form
+continues to render legacy `repos`; deployment tooling supplies the registry
+array when building a shared managed bundle. For event deployments, configure
+the host's event filter to admit enabled repositories and their reviewer
+identities; the worker enforces its own allow-list as well.
+
 ## Prerequisites
 
 The catalog worker starts each review conversation from the automation's

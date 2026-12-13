@@ -6,7 +6,7 @@ import re
 import sys
 from functools import cached_property
 from urllib.error import HTTPError
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import agent_conversation
 import main as workflow
@@ -234,12 +234,112 @@ class ScanCursor:
 
 class PullRequestReviewer(GitHubRepository):
     name = "github-pr-reviewer"
+    default_github_token_secret = "GITHUB_REVIEWER_TOKEN"
     # The shared intake the shipped entrypoint creates once per scheduled scan,
     # so the per-run maximum spans every configured repository. It is None for a
     # run() invoked on its own (tests, one-off scans), which then bounds its own
     # conversations with a private intake instead.
     scan_intake = None
     checkout_dir = workflow.REVIEW_CHECKOUT_DIR
+
+    @staticmethod
+    def repository_configurations(config):
+        """Validate the whole allow-list before starting any repository scan."""
+        registry = "repositories" in config
+        entries = config.get("repositories") if registry else (
+            config.get("repos") or [config.get("repository")]
+        )
+        if not isinstance(entries, list) or not entries:
+            raise ValueError("Reviewer requires a non-empty repository list")
+        configured, names, ids = [], set(), set()
+        for entry in entries:
+            overrides = {}
+            enabled = True
+            if registry:
+                if not isinstance(entry, dict):
+                    raise ValueError("Repository registry entries must be objects")
+                repository = entry.get("repository")
+                identity = entry.get("id")
+                enabled = entry.get("enabled")
+                if (
+                    not isinstance(identity, str)
+                    or not re.fullmatch(r"[a-z][a-z0-9-]{0,39}", identity)
+                    or identity in ids
+                    or not isinstance(enabled, bool)
+                ):
+                    raise ValueError("Repository IDs must be unique and enabled must be boolean")
+                ids.add(identity)
+                labels = entry.get("labels")
+                reviewer = entry.get("reviewer_login")
+                if (
+                    not isinstance(labels, dict)
+                    or not isinstance(labels.get("pull_request"), str)
+                    or not labels["pull_request"].strip()
+                    or not isinstance(reviewer, str)
+                    or not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?", reviewer)
+                ):
+                    raise ValueError("Repository requires a pull_request label and reviewer_login")
+                review = entry.get("review", {})
+                if not isinstance(review, dict) or set(review) - {"review_tone", "maintainers"}:
+                    raise ValueError("Unknown per-repository review settings")
+                if "review_tone" in review and (
+                    not isinstance(review["review_tone"], str)
+                    or review["review_tone"] not in workflow._TONE_INSTRUCTIONS
+                ):
+                    raise ValueError("review_tone must be concise, thorough, or friendly")
+                if "maintainers" in review and not isinstance(review["maintainers"], str):
+                    raise ValueError("maintainers must be comma-separated GitHub logins")
+                references = entry.get("secret_refs", {})
+                if not isinstance(references, dict) or (
+                    "reviewer" in references
+                    and references["reviewer"] != config.get("github_token_secret", "GITHUB_REVIEWER_TOKEN")
+                ):
+                    raise ValueError("Repository must use the shared Reviewer credential")
+                overrides = {
+                    "trigger_label": labels["pull_request"],
+                    "trigger_reviewer": reviewer,
+                    "expected_reviewer_login": reviewer,
+                    "require_explicit_github_token": True,
+                    **review,
+                }
+            else:
+                repository = entry
+            if (
+                not isinstance(repository, str)
+                or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository)
+                or repository.casefold() in names
+            ):
+                raise ValueError("Repository names must be unique owner/repo strings")
+            names.add(repository.casefold())
+            if enabled:
+                configured.append((repository, overrides))
+        return configured
+
+    def _matches_repository(self, pr):
+        """Validate source metadata when supplied; fork heads remain valid."""
+        if not isinstance(pr, dict):
+            return False
+        base = pr.get("base")
+        if "base" in pr and not isinstance(base, dict):
+            return False
+        if isinstance(base, dict) and "repo" in base:
+            repo = base["repo"]
+            name = repo.get("full_name") if isinstance(repo, dict) else None
+            if not isinstance(name, str) or name.casefold() != self.repository.casefold():
+                return False
+        for key, prefix in (("html_url", ""), ("url", "/repos")):
+            if key in pr:
+                value = pr[key]
+                if not isinstance(value, str):
+                    return False
+                try:
+                    path = urlsplit(value).path
+                except ValueError:
+                    return False
+                expected = f"{prefix}/{self.repository}/{'pull' if key == 'html_url' else 'pulls'}/{pr.get('number')}"
+                if path.casefold() != expected.casefold():
+                    return False
+        return True
 
     @cached_property
     def structured_reviews(self):
@@ -302,8 +402,15 @@ class PullRequestReviewer(GitHubRepository):
         if not raw:
             return None
         outer = json.loads(raw)
-        payload = (outer.get("event") or {}).get("payload")
-        return payload if isinstance(payload, dict) else None
+        if not isinstance(outer, dict):
+            raise ValueError("Automation event envelope must be an object")
+        if outer.get("event") is None:
+            return None
+        event = outer["event"]
+        payload = event.get("payload") if isinstance(event, dict) else None
+        if not isinstance(payload, dict):
+            raise ValueError("GitHub event payload must be an object")
+        return payload
 
     def _latest_reviewer_request(self, number):
         matching = [
@@ -325,11 +432,16 @@ class PullRequestReviewer(GitHubRepository):
         )
 
     def _event_candidate(self, payload):
-        repository = (payload.get("repository") or {}).get("full_name") or ""
-        if repository.lower() != self.repository.lower():
+        source = payload.get("repository")
+        repository = source.get("full_name") if isinstance(source, dict) else None
+        if not isinstance(repository, str) or repository.casefold() != self.repository.casefold():
             return None
         pr = payload.get("pull_request")
-        if not isinstance(pr, dict) or pr.get("number") is None:
+        if (
+            not self._matches_repository(pr)
+            or type(pr.get("number")) is not int
+            or pr["number"] < 1
+        ):
             return None
         action = payload.get("action")
         if action == "review_requested":
@@ -380,6 +492,8 @@ class PullRequestReviewer(GitHubRepository):
             trigger_description=trigger_description,
             conversation_id=conversation_id,
             untrusted_head=not trusted,
+            trigger_label=self.config.get("trigger_label", workflow.TRIGGER_LABEL),
+            review_tone=self.config.get("review_tone", workflow.REVIEW_TONE),
         )
         if label:
             moved_head_instruction = (
@@ -1275,10 +1389,20 @@ class PullRequestReviewer(GitHubRepository):
         return explicit + window
 
     def run(self):
+        payload = self._event_payload()
+        event_mode = payload is not None
+        candidate = self._event_candidate(payload) if event_mode else None
+        if event_mode and candidate is None:
+            return
+        expected_reviewer = self.config.get("expected_reviewer_login")
+        if expected_reviewer and self.github_login.casefold() != expected_reviewer.casefold():
+            raise RuntimeError("Reviewer credential does not match repository reviewer_login")
         repository_id = self.gh("GET", "")["id"]
         label = self.config.get("trigger_label", workflow.TRIGGER_LABEL)
         if self.structured_reviews:
             for pending in self.gh_pages("/pulls?state=open"):
+                if not self._matches_repository(pending):
+                    continue
                 conflict = _reviewer_identity_conflict(pending, self.github_login)
                 if conflict:
                     print(json.dumps({
@@ -1289,8 +1413,6 @@ class PullRequestReviewer(GitHubRepository):
                     }), flush=True)
                     continue
                 self.structured_reviews.advance(pending)
-        payload = self._event_payload()
-        event_mode = payload is not None
         if not event_mode:
             selector = (
                 self._rotating_window
@@ -1301,7 +1423,6 @@ class PullRequestReviewer(GitHubRepository):
                 self.gh_pages("/pulls?state=open&sort=updated&direction=asc"), label
             )
         else:
-            candidate = self._event_candidate(payload)
             if candidate and self.github_login.lower() != self.trigger_reviewer:
                 raise RuntimeError(
                     "The configured GitHub credential must authenticate as "
@@ -1312,6 +1433,8 @@ class PullRequestReviewer(GitHubRepository):
         for candidate in prs:
             try:
                 pr = self.gh("GET", f"/pulls/{candidate['number']}")
+                if not self._matches_repository(pr):
+                    raise ValueError("Pull request metadata does not match the configured repository")
                 submitted_review = (
                     payload.get("review")
                     if event_mode and payload.get("action") == "submitted"
@@ -1338,9 +1461,7 @@ class PullRequestReviewer(GitHubRepository):
                     trigger = (
                         self._latest_reviewer_request(pr["number"])
                         if event_mode
-                        else workflow._latest_trigger_label_event(
-                            self.token, self.repository, pr["number"]
-                        )
+                        else self.latest_label_event(pr["number"])
                     )
                     delivery_key = None
                 elif requested:
@@ -1515,7 +1636,10 @@ class PullRequestReviewer(GitHubRepository):
             _raise_review_failures(failures)
 
     def latest_label_event(self, number):
-        return workflow._latest_trigger_label_event(self.token, self.repository, number)
+        return workflow._latest_trigger_label_event(
+            self.token, self.repository, number,
+            self.config.get("trigger_label", workflow.TRIGGER_LABEL),
+        )
 
     def _start_review(
         self, repository_id, pr, trigger, sha, trigger_label, delivery_key=None

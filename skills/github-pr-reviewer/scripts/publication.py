@@ -52,6 +52,11 @@ def review_payload(raw, head, marker):
 
 
 def structured_prompt(run, pr, generation):
+    from main import REVIEW_TONE, _TONE_INSTRUCTIONS
+
+    tone = _TONE_INSTRUCTIONS.get(
+        run.config.get("review_tone", REVIEW_TONE), _TONE_INSTRUCTIONS["thorough"]
+    )
     head = pr["head"]["sha"]
     token = run.config.get("review_read_token_secret", "")
     if not re.fullmatch(r"[A-Z_][A-Z0-9_]*", token) or token == run.token_name:
@@ -87,7 +92,7 @@ def structured_prompt(run, pr, generation):
         f"Use GH_TOKEN=${{{token}}} for read-only GitHub/git access. "
         f"Check out the exact head in detached mode in a `{checkout}/` subdirectory of your "
         "working directory, never in the working directory itself. "
-        + guidance +
+        + guidance + tone + "\n" +
         "Check agreed behavior, not cosmetics. For cross-repo changes, identify which repo "
         "implements the behavior and check the dependency version actually used, not upstream "
         "main. " + tests + "Missing evidence means inconclusive or "

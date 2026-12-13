@@ -446,12 +446,15 @@ def _get_issue_events(token: str, repo: str, pr_number: int) -> list[dict]:
     return _github_paginate(token, f"/repos/{repo}/issues/{pr_number}/events")
 
 
-def _latest_trigger_label_event(token: str, repo: str, pr_number: int) -> dict | None:
+def _latest_trigger_label_event(
+    token: str, repo: str, pr_number: int, trigger_label: str | None = None
+) -> dict | None:
+    trigger_label = trigger_label or TRIGGER_LABEL
     events = _get_issue_events(token, repo, pr_number)
     matching = [
         event for event in events
         if event.get("event") == "labeled"
-        and (event.get("label") or {}).get("name", "").lower() == TRIGGER_LABEL.lower()
+        and (event.get("label") or {}).get("name", "").lower() == trigger_label.lower()
         and event.get("id") is not None
     ]
     if not matching:
@@ -890,6 +893,8 @@ def _build_review_prompt(
     trigger_description: str | None = None,
     conversation_id: str | None = None,
     untrusted_head: bool = False,
+    trigger_label: str | None = None,
+    review_tone: str | None = None,
 ) -> str:
     number = pr.get("number", "?")
     title = pr.get("title", "(no title)")
@@ -902,13 +907,13 @@ def _build_review_prompt(
     label_event_id = label_event.get("id", "?")
     label_event_created_at = label_event.get("created_at", "?")
     trigger = trigger_description or (
-        f"latest `{TRIGGER_LABEL}` labeled event {label_event_id} "
+        f"latest `{trigger_label or TRIGGER_LABEL}` labeled event {label_event_id} "
         f"at {label_event_created_at}"
     )
     changed_files = pr.get("changed_files", "?")
     additions = pr.get("additions", "?")
     deletions = pr.get("deletions", "?")
-    tone = _TONE_INSTRUCTIONS.get(REVIEW_TONE, _TONE_INSTRUCTIONS["thorough"])
+    tone = _TONE_INSTRUCTIONS.get(review_tone or REVIEW_TONE, _TONE_INSTRUCTIONS["thorough"])
     extra = f"\n\nAdditional style instructions:\n{REVIEW_STYLE_INSTRUCTIONS}" if REVIEW_STYLE_INSTRUCTIONS.strip() else ""
     guide_section = (
         f"\n\nRepo-specific review guide (from {REPO_REVIEW_GUIDE_PATH}):\n---\n{repo_review_guide}\n---\n"

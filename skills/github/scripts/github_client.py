@@ -158,10 +158,12 @@ class GitHubRepository:
         *,
         github_token_secret,
         repository=None,
+        config_overrides=None,
         conversation=None,
         dispatcher=None,
     ):
         self.config = json.loads(Path(config_path).read_text())
+        self.config.update(config_overrides or {})
         self.repository = repository or self.config["repository"]
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", self.repository):
             raise ValueError("repository must be owner/repo")
@@ -417,12 +419,18 @@ def run_repositories(automation_type, conversation=None, dispatcher=None):
     args = parser.parse_args()
     config = json.loads(Path("config.json").read_text())
     token_name = args.github_token_secret or config.get(
-        "github_token_secret", "GITHUB_PERSONAL_ACCESS_TOKEN"
+        "github_token_secret",
+        getattr(automation_type, "default_github_token_secret", "GITHUB_PERSONAL_ACCESS_TOKEN"),
     )
-    repositories = config.get("repos") or [config["repository"]]
+    configure = getattr(automation_type, "repository_configurations", None)
+    repositories = (
+        configure({**config, "github_token_secret": token_name})
+        if configure is not None
+        else [(name, {}) for name in (config.get("repos") or [config["repository"]])]
+    )
     failures = []
     causes = []
-    for repository in repositories:
+    for repository, overrides in repositories:
         options = dict(
             github_token_secret=token_name,
             repository=repository,
@@ -430,8 +438,11 @@ def run_repositories(automation_type, conversation=None, dispatcher=None):
         )
         if dispatcher is not None:
             options["dispatcher"] = dispatcher
-        automation = automation_type(**options)
+        if overrides:
+            options["config_overrides"] = overrides
+        automation = None
         try:
+            automation = automation_type(**options)
             automation.run()
         except Exception as exc:  # noqa: BLE001 - one repository must not block others
             summary = safe_error_summary(exc, getattr(automation, "token", None))
