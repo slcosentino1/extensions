@@ -162,25 +162,28 @@ this Extensions bundle. Update them in this order:
 
 ### Published runtime artifacts
 
-These direct wheel pins are the runtime inputs for bundle `1.2.9`:
+These direct wheel pins are the runtime inputs for bundle `1.2.10`:
 
 | Package | Release artifact | SHA-256 |
 | --- | --- | --- |
-| `openhands-sdk` `1.69.0` | [PyPI release](https://pypi.org/project/openhands-sdk/1.69.0/) | `22172eab5decd87e7b24cc90c69cf7bdb3a6f9321fe7285d7774863cfb04054b` |
-| `openhands-tools` `1.69.0` | [PyPI release](https://pypi.org/project/openhands-tools/1.69.0/) | `30e04940f8af2249bd2e4019f36a1b9b709e52474d51bab31fe7aceedc0e4336` |
+| `openhands-sdk` `1.69.0` | [SDK release](https://github.com/slcosentino1/software-agent-sdk-private/releases/tag/v1.69.0) | `abe20c09beea3d1a7c87083eba8cd984c3d5b845f9919778cc2d40787e667ab9` |
+| `openhands-tools` `1.69.0` | [SDK release](https://github.com/slcosentino1/software-agent-sdk-private/releases/tag/v1.69.0) | `8a1cac42da801b907066731de010870514464ff00a06b0b010dceb5faa838b0f` |
 | `openhands-task-assessment[agent]` `0.2.0` | [Private Platform release](https://github.com/slcosentino1/openhands-engineering-platform/releases/tag/task-assessment-v0.2.0) | `7359774c7a37c86c109e7820023d528fc8e206ae384170a415b90febd7baa93a` |
 
-The SDK versions are pinned in
-`skills/github/scripts/automation-runtime/pyproject.toml`; `uv.lock` records the
-PyPI artifacts and hashes, and `requirements.txt` carries the resolved
-dependencies and hashes for the automation runtime.
+The wheels are pinned by immutable release URLs and hashes in
+`skills/github/scripts/automation-runtime/pyproject.toml`; `uv.lock` and
+`requirements.txt` carry the resolved transitive dependencies and their hashes.
+CI requires the `SDK_REPO_READ_TOKEN` Actions secret in this repository. The
+Issue-to-PR and PR Reviewer runtimes also need an Agent Server secret named
+`SDK_REPO_READ_TOKEN` with read access to the private SDK repository so setup
+can fetch and verify those wheels.
 The SDK server image is a separate artifact and must report `1.69.0` before the
 first real Issue run. Publishing the SDK wheels does not publish or update that
 image.
 
-Source provenance: PyPI release metadata identifies
-[`OpenHands/software-agent-sdk`](https://github.com/OpenHands/software-agent-sdk)
-as the source repository for both SDK packages. Platform PR
+Source provenance: SDK PR [#1](https://github.com/slcosentino1/software-agent-sdk-private/pull/1)
+merged at `9472c0a719fc988adc0efb1cd2c315dd354cbbfd`; version bump commit
+`aa38f81d` prepared release `v1.69.0`. Platform PR
 [#32](https://github.com/slcosentino1/openhands-engineering-platform/pull/32)
 merged at `0b305d1b187783d2921e21e3d1fa96ffbb1b21a4` and produced release
 `task-assessment-v0.2.0`. Track the Agent Server image release separately from
