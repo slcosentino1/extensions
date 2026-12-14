@@ -33,6 +33,15 @@ jobs:
           enable-cache: true
           python-version: "3.12"
 
+      - name: Download private SDK wheels for tests
+        env:
+          SDK_REPO_READ_TOKEN: ${{ secrets.SDK_REPO_READ_TOKEN }}
+        run: |
+          python skills/github/scripts/automation-runtime/download_private_sdk_wheels.py \
+            --output-dir "$RUNNER_TEMP/private-sdk-wheels" \
+            --rewrite-pyproject pyproject.toml
+          uv lock --no-upgrade
+
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:

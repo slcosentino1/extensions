@@ -162,22 +162,26 @@ this Extensions bundle. Update them in this order:
 
 ### Published runtime artifacts
 
-These direct wheel pins are the runtime inputs for bundle `1.2.7`:
+These direct wheel pins are the runtime inputs for bundle `1.2.10`:
 
 | Package | Release artifact | SHA-256 |
 | --- | --- | --- |
-| `openhands-sdk` `1.69.0` | [SDK release](https://github.com/slcosentino1/software-agent-sdk/releases/tag/v1.69.0) | `abe20c09beea3d1a7c87083eba8cd984c3d5b845f9919778cc2d40787e667ab9` |
-| `openhands-tools` `1.69.0` | [SDK release](https://github.com/slcosentino1/software-agent-sdk/releases/tag/v1.69.0) | `8a1cac42da801b907066731de010870514464ff00a06b0b010dceb5faa838b0f` |
+| `openhands-sdk` `1.69.0` | [SDK release](https://github.com/slcosentino1/software-agent-sdk-private/releases/tag/v1.69.0) | `1baf2350f302f2cc6230743a03bbc74736e32e2243fd1a3d9881f127b2ece57c` |
+| `openhands-tools` `1.69.0` | [SDK release](https://github.com/slcosentino1/software-agent-sdk-private/releases/tag/v1.69.0) | `5d187596ca141727a0fc7065c1a2c4d7ebe4c512357551f5df2b8ff1336def98` |
 | `openhands-task-assessment[agent]` `0.2.0` | [Private Platform release](https://github.com/slcosentino1/openhands-engineering-platform/releases/tag/task-assessment-v0.2.0) | `7359774c7a37c86c109e7820023d528fc8e206ae384170a415b90febd7baa93a` |
 
 The wheels are pinned by immutable release URLs and hashes in
 `skills/github/scripts/automation-runtime/pyproject.toml`; `uv.lock` and
 `requirements.txt` carry the resolved transitive dependencies and their hashes.
+CI requires the `SDK_REPO_READ_TOKEN` Actions secret in this repository. The
+Issue-to-PR and PR Reviewer runtimes also need an Agent Server secret named
+`SDK_REPO_READ_TOKEN` with read access to the private SDK repository so setup
+can fetch and verify those wheels.
 The SDK server image is a separate artifact and must report `1.69.0` before the
 first real Issue run. Publishing the SDK wheels does not publish or update that
 image.
 
-Source provenance: SDK PR [#1](https://github.com/slcosentino1/software-agent-sdk/pull/1)
+Source provenance: SDK PR [#1](https://github.com/slcosentino1/software-agent-sdk-private/pull/1)
 merged at `9472c0a719fc988adc0efb1cd2c315dd354cbbfd`; version bump commit
 `aa38f81d` prepared release `v1.69.0`. Platform PR
 [#32](https://github.com/slcosentino1/openhands-engineering-platform/pull/32)
