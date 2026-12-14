@@ -20,10 +20,10 @@ RELEASE_API = (
 )
 WHEELS = {
     "openhands_sdk-1.69.0-py3-none-any.whl": (
-        "abe20c09beea3d1a7c87083eba8cd984c3d5b845f9919778cc2d40787e667ab9"
+        "1baf2350f302f2cc6230743a03bbc74736e32e2243fd1a3d9881f127b2ece57c"
     ),
     "openhands_tools-1.69.0-py3-none-any.whl": (
-        "8a1cac42da801b907066731de010870514464ff00a06b0b010dceb5faa838b0f"
+        "5d187596ca141727a0fc7065c1a2c4d7ebe4c512357551f5df2b8ff1336def98"
     ),
 }
 SECRET_NAME = "SDK_REPO_READ_TOKEN"

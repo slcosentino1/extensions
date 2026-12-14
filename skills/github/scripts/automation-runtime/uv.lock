@@ -1858,7 +1858,7 @@ dependencies = [
     { name = "websockets" },
 ]
 wheels = [
-    { url = "https://github.com/slcosentino1/software-agent-sdk-private/releases/download/v1.69.0/openhands_sdk-1.69.0-py3-none-any.whl", hash = "sha256:abe20c09beea3d1a7c87083eba8cd984c3d5b845f9919778cc2d40787e667ab9" },
+    { url = "https://github.com/slcosentino1/software-agent-sdk-private/releases/download/v1.69.0/openhands_sdk-1.69.0-py3-none-any.whl", hash = "sha256:1baf2350f302f2cc6230743a03bbc74736e32e2243fd1a3d9881f127b2ece57c" },
 ]
 
 [package.metadata]
@@ -1932,7 +1932,7 @@ dependencies = [
     { name = "tree-sitter-bash" },
 ]
 wheels = [
-    { url = "https://github.com/slcosentino1/software-agent-sdk-private/releases/download/v1.69.0/openhands_tools-1.69.0-py3-none-any.whl", hash = "sha256:8a1cac42da801b907066731de010870514464ff00a06b0b010dceb5faa838b0f" },
+    { url = "https://github.com/slcosentino1/software-agent-sdk-private/releases/download/v1.69.0/openhands_tools-1.69.0-py3-none-any.whl", hash = "sha256:5d187596ca141727a0fc7065c1a2c4d7ebe4c512357551f5df2b8ff1336def98" },
 ]
 
 [package.metadata]
