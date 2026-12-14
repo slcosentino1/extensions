@@ -131,7 +131,7 @@ def runner(kv):
     reviews, starts = [], []
     run = SimpleNamespace(repository="Owner/Repo", github_login="bot", token_name="WRITE_TOKEN",
                           config={"review_profile_read_only": True, "review_read_token_secret": "READ_TOKEN"})
-    run.dispatcher = SimpleNamespace(start_review_work=lambda *args: starts.append(args), review_snapshot=lambda cid: ("finished", artifact()),
+    run.dispatcher = SimpleNamespace(start_review_work=lambda *args, **kwargs: starts.append((args, kwargs)), review_snapshot=lambda cid: ("finished", artifact()),
                                      llm_provenance=lambda cid: None)
     def gh(method, path, body=None):
         if method == "GET":
@@ -157,6 +157,51 @@ def test_async_publish_and_stop(runner):
     for _ in range(3):
         assert publisher.advance(pr, start=True)["disposition"] == "deduplicated"
     assert len(reviews) == len(starts) == 1
+
+
+def test_structured_review_persists_and_rejects_changed_initial_llm(monkeypatch):
+    starts = []
+
+    class Lease:
+        value = {}
+
+        def save(self, **changes):
+            self.value.update(changes)
+
+        def release(self):
+            pass
+
+    lease = Lease()
+
+    class Store:
+        def claim(self, subject, *, existing_only=False):
+            return lease
+
+    monkeypatch.setattr(publication, "ReviewCoordination", Store)
+    run = SimpleNamespace(
+        repository="Owner/Repo",
+        github_login="bot",
+        token_name="WRITE_TOKEN",
+        checkout_dir="repo",
+        config={
+            "review_profile_read_only": True,
+            "review_read_token_secret": "READ_TOKEN",
+        },
+        dispatcher=SimpleNamespace(
+            _selected_llm_profile_ref="fast",
+            start_review_work=lambda *args, **kwargs: starts.append((args, kwargs)),
+        ),
+    )
+    run._trusted_head = lambda pr: True
+    pr = {"number": 3, "head": {"sha": "abc"}, "user": {"login": "human"}}
+
+    publisher = publication.StructuredReviews(run)
+    assert publisher.advance(pr, start=True)["disposition"] == "created"
+    assert starts[0][1] == {"selected_llm_profile_ref": "fast"}
+
+    run.dispatcher._selected_llm_profile_ref = "smart"
+    with pytest.raises(RuntimeError, match="differs from the active structured review"):
+        publisher.advance(pr)
 
 
 def test_structured_prompt_uses_repository_review_tone(runner):
@@ -392,28 +437,133 @@ def test_completion_uses_claimed_trigger_not_new_request(runner):
 
 
 def test_structured_publication_persists_the_claimed_conversation_provenance(
-    runner, kv, tmp_path, monkeypatch
+    tmp_path, monkeypatch
 ):
+    from types import SimpleNamespace
     from unittest.mock import Mock
     from github_automation_helpers import worker
 
     worker("github-pr-reviewer", tmp_path, monkeypatch)
-    run, pr, reviews, starts = runner
-    run.dispatcher.llm_provenance = Mock(return_value=("review-profile", "openai/review-model"))
+    starts, reviews = [], []
+
+    class Lease:
+        def __init__(self):
+            self.value = {}
+
+        def save(self, **changes):
+            self.value.update(changes)
+
+        def release(self):
+            pass
+
+    lease = Lease()
+
+    class Store:
+        def claim(self, subject, *, existing_only=False):
+            return lease
+
+    run = SimpleNamespace(
+        repository="Owner/Repo",
+        github_login="bot",
+        token_name="WRITE_TOKEN",
+        checkout_dir="repo",
+        config={
+            "review_profile_read_only": True,
+            "review_read_token_secret": "READ_TOKEN",
+        },
+        dispatcher=SimpleNamespace(
+            _selected_llm_profile_ref="one-off-review",
+            start_review_work=lambda *args, **kwargs: starts.append((args, kwargs)),
+            review_snapshot=lambda cid: ("finished", artifact()),
+            llm_provenance=Mock(
+                return_value=("review-profile", "openai/review-model")
+            ),
+        ),
+        _trusted_head=lambda pr: True,
+        _finish_completed_review=lambda *args: True,
+        gh_pages=lambda path: reviews,
+    )
+    pr = {
+        "number": 3,
+        "head": {"sha": "abc"},
+        "user": {"login": "human"},
+        "state": "open",
+    }
+
+    def gh(method, path, body=None):
+        if method == "GET":
+            return pr
+        review = {
+            **body,
+            "id": len(reviews) + 1,
+            "state": "APPROVED",
+            "user": {"login": "bot"},
+        }
+        reviews.append(review)
+        return review
+
+    run.gh = gh
+    monkeypatch.setattr(publication, "ReviewCoordination", Store)
     publisher = publication.StructuredReviews(run)
     started = publisher.advance(pr, start=True)
 
     assert publisher.advance(pr)["disposition"] == "published"
 
-    run.dispatcher.llm_provenance.assert_called_once_with(started["conversation_id"])
+    run.dispatcher.llm_provenance.assert_called_once_with(
+        started["conversation_id"],
+        selected_llm_profile_ref="one-off-review",
+    )
     [review] = reviews
-    [record] = kv["values"].values()
+    record = lease.value
     assert review["body"].endswith(
         "✅ APPROVED\n\nLLM profile: `review-profile` · Model: `openai/review-model`"
     )
     assert record["payload"]["body"] == review["body"]
     assert record["conversation_id"] == started["conversation_id"]
+    assert record["selected_llm_profile_ref"] == "one-off-review"
     assert record["completion"] == "done"
+
+
+def test_standard_review_records_selected_profile_provenance(
+    tmp_path, monkeypatch
+):
+    from unittest.mock import Mock
+    from github_automation_helpers import worker
+
+    worker_module = worker("github-pr-reviewer", tmp_path, monkeypatch)
+    conversation_id = "22222222-2222-4222-8222-222222222222"
+    values = {}
+
+    def kv_request(key, method, value=None):
+        key = key.removesuffix("?nx=true")
+        if method == "GET":
+            return values.get(key)
+        values[key] = value
+        return value
+
+    monkeypatch.setattr(worker_module.agent_conversation, "_kv_request", kv_request)
+    dispatcher = SimpleNamespace(
+        llm_provenance=Mock(
+            return_value=("one-off-review", "openai/review-model")
+        )
+    )
+    reviewer = object.__new__(worker_module.PullRequestReviewer)
+    reviewer.dispatcher = dispatcher
+
+    provenance = reviewer._recorded_review_provenance(
+        conversation_id, 17, selected_profile_ref="one-off-review"
+    )
+
+    assert provenance == ("one-off-review", "openai/review-model")
+    dispatcher.llm_provenance.assert_called_once_with(
+        conversation_id, selected_llm_profile_ref="one-off-review"
+    )
+    [record] = values.values()
+    assert record == {
+        "conversation_id": conversation_id,
+        "profile": "one-off-review",
+        "model": "openai/review-model",
+    }
 
 
 def test_structured_receipt_recovery_keeps_provenance_after_profile_edit(

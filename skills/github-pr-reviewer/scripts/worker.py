@@ -784,19 +784,25 @@ class PullRequestReviewer(GitHubRepository):
         if not reviews:
             return
         repository_id = self.gh("GET", "")["id"]
+        subject = f"{repository_id}:pr:{pr['number']}"
         conversation_id = self.dispatcher.subject_conversation(
-            f"{repository_id}:pr:{pr['number']}"
+            subject
         )
         own = workflow._own_reviews(reviews, conversation_id)
         if not own:
             return
+        selected_profile_ref = self.dispatcher.subject_selected_llm_profile_ref(
+            subject, conversation_id
+        )
         errors = []
         for review in own:
             original = review.get("body") or ""
             has_footer = workflow._without_llm_provenance(original) != original.strip()
             try:
                 provenance = self._recorded_review_provenance(
-                    conversation_id, review["id"]
+                    conversation_id,
+                    review["id"],
+                    selected_profile_ref=selected_profile_ref,
                 )
             except Exception as exc:
                 # Keep an unverifiable agent-written line from claiming a model.
@@ -810,7 +816,10 @@ class PullRequestReviewer(GitHubRepository):
                     # Fallback edits use the same atomically chosen tuple.
                     # A concurrent metadata collector may already have won.
                     provenance = self._recorded_review_provenance(
-                        conversation_id, review["id"], unavailable=True
+                        conversation_id,
+                        review["id"],
+                        unavailable=True,
+                        selected_profile_ref=selected_profile_ref,
                     )
                 except Exception as exc:
                     errors.append(exc)
@@ -829,7 +838,12 @@ class PullRequestReviewer(GitHubRepository):
             raise errors[0]
 
     def _recorded_review_provenance(
-        self, conversation_id, review_id, *, unavailable=False
+        self,
+        conversation_id,
+        review_id,
+        *,
+        unavailable=False,
+        selected_profile_ref=None,
     ):
         """Record server metadata or an explicit unknown fallback outside agent text."""
         key = f"review-provenance-{conversation_id}-{review_id}"
@@ -853,7 +867,10 @@ class PullRequestReviewer(GitHubRepository):
             provenance = (
                 ("unknown", "unknown")
                 if unavailable
-                else self.dispatcher.llm_provenance(conversation_id)
+                else self.dispatcher.llm_provenance(
+                    conversation_id,
+                    selected_llm_profile_ref=selected_profile_ref,
+                )
             )
             if provenance is None:
                 # Another collector may have recorded it during the lookup.

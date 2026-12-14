@@ -99,11 +99,21 @@
           "help": "Name of the explicit Developer GitHub token secret. Store a token for the Developer account under this name; this automation does not fall back to the connected account.",
           "default": "GITHUB_DEVELOPER_TOKEN",
           "required": true
+        },
+        "selectedLlmProfileRef": {
+          "type": "text",
+          "label": "Initial LLM profile",
+          "help": "Optional saved LLM profile name for new Developer conversations. It must be allowed by the selected agent profile. Existing conversations keep their original route; a changed setting fails closed when they resume.",
+          "default": "",
+          "required": false,
+          "constraints": {
+            "maxLength": 64
+          }
         }
       }
     },
     "bundle": {
-      "version": "1.2.10",
+      "version": "1.3.0",
       "entrypoint": ".venv/bin/python worker.py",
       "setupScript": "task-assessment-setup.sh",
       "timeout": 300,
@@ -127,10 +137,11 @@
         "require_explicit_github_token": true,
         "agent_secret_names": [
           "{{form.githubTokenSecret}}"
-        ]
+        ],
+        "selected_llm_profile_ref": "{{form.selectedLlmProfileRef}}"
       }
     },
-    "message": "Configure the repositories, trigger label, branch prefix, pull request mode, agent profile, and schedule. Task Understanding chooses between read-only planning and the existing implementation flow."
+    "message": "Configure the repositories, trigger label, branch prefix, pull request mode, optional initial LLM profile, agent profile, and schedule. Task Understanding chooses between read-only planning and the existing implementation flow."
   },
-  "version": "1.2.10"
+  "version": "1.3.0"
 }
