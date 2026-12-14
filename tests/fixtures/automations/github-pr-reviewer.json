@@ -21,7 +21,8 @@
         "githubTokenSecret": "GITHUB_REVIEWER_TOKEN",
         "maintainers": "",
         "triggerReviewer": "all-hands-bot",
-        "maxNewPerRun": 2
+        "maxNewPerRun": 2,
+        "selectedLlmProfileRef": ""
       },
       "upload": {
         "request": {
@@ -72,7 +73,7 @@
               "timeout": 300,
               "template": {
                 "id": "github-pr-reviewer",
-                "version": "1.12.1",
+                "version": "1.13.0",
                 "config": {
                   "repos": [
                     "OpenHands/agent-server-gui"
@@ -83,7 +84,8 @@
                   "maintainers": "",
                   "trigger_reviewer": "all-hands-bot",
                   "max_new_per_run": 2,
-                  "require_explicit_github_token": true
+                  "require_explicit_github_token": true,
+                  "selected_llm_profile_ref": ""
                 }
               },
               "setup_script_path": "setup.sh"
@@ -114,7 +116,7 @@
             "timeout": 300,
             "template": {
               "id": "github-pr-reviewer",
-              "version": "1.12.1",
+              "version": "1.13.0",
               "config": {
                 "repos": [
                   "OpenHands/agent-server-gui"
@@ -125,7 +127,8 @@
                 "maintainers": "",
                 "trigger_reviewer": "all-hands-bot",
                 "max_new_per_run": 2,
-                "require_explicit_github_token": true
+                "require_explicit_github_token": true,
+                "selected_llm_profile_ref": ""
               }
             },
             "setup_script_path": "setup.sh"
@@ -174,7 +177,8 @@
         "githubTokenSecret": "GITHUB_REVIEWER_TOKEN",
         "maintainers": "",
         "triggerReviewer": "all-hands-bot",
-        "maxNewPerRun": 2
+        "maxNewPerRun": 2,
+        "selectedLlmProfileRef": ""
       },
       "upload": {
         "request": {
@@ -225,7 +229,7 @@
               "timeout": 300,
               "template": {
                 "id": "github-pr-reviewer",
-                "version": "1.12.1",
+                "version": "1.13.0",
                 "config": {
                   "repos": [
                     "OpenHands/agent-server-gui",
@@ -237,7 +241,8 @@
                   "maintainers": "",
                   "trigger_reviewer": "all-hands-bot",
                   "max_new_per_run": 2,
-                  "require_explicit_github_token": true
+                  "require_explicit_github_token": true,
+                  "selected_llm_profile_ref": ""
                 }
               },
               "setup_script_path": "setup.sh"
@@ -268,7 +273,7 @@
             "timeout": 300,
             "template": {
               "id": "github-pr-reviewer",
-              "version": "1.12.1",
+              "version": "1.13.0",
               "config": {
                 "repos": [
                   "OpenHands/agent-server-gui",
@@ -280,7 +285,8 @@
                 "maintainers": "",
                 "trigger_reviewer": "all-hands-bot",
                 "max_new_per_run": 2,
-                "require_explicit_github_token": true
+                "require_explicit_github_token": true,
+                "selected_llm_profile_ref": ""
               }
             },
             "setup_script_path": "setup.sh"
@@ -312,7 +318,7 @@
             "preset_metadata": {
               "template": {
                 "id": "github-pr-reviewer",
-                "version": "1.12.1",
+                "version": "1.13.0",
                 "config": {
                   "repos": [
                     "OpenHands/agent-server-gui",
@@ -324,7 +330,8 @@
                   "maintainers": "",
                   "trigger_reviewer": "all-hands-bot",
                   "max_new_per_run": 2,
-                  "require_explicit_github_token": true
+                  "require_explicit_github_token": true,
+                  "selected_llm_profile_ref": ""
                 }
               }
             }
@@ -347,7 +354,8 @@
         "githubTokenSecret": "GITHUB_REVIEWER_TOKEN",
         "maintainers": "",
         "triggerReviewer": "all-hands-bot",
-        "maxNewPerRun": 2
+        "maxNewPerRun": 2,
+        "selectedLlmProfileRef": ""
       },
       "preflight": {
         "request": {
@@ -368,7 +376,7 @@
               "timeout": 300,
               "template": {
                 "id": "github-pr-reviewer",
-                "version": "1.12.1",
+                "version": "1.13.0",
                 "config": {
                   "repos": [
                     "OpenHands/agent-server-gui"
@@ -379,7 +387,8 @@
                   "maintainers": "",
                   "trigger_reviewer": "all-hands-bot",
                   "max_new_per_run": 2,
-                  "require_explicit_github_token": true
+                  "require_explicit_github_token": true,
+                  "selected_llm_profile_ref": ""
                 }
               },
               "setup_script_path": "setup.sh"
@@ -419,7 +428,8 @@
         "githubTokenSecret": "GITHUB_REVIEWER_TOKEN",
         "maintainers": "",
         "triggerReviewer": "all-hands-bot",
-        "maxNewPerRun": 2
+        "maxNewPerRun": 2,
+        "selectedLlmProfileRef": ""
       },
       "upload": {
         "request": {
@@ -467,7 +477,7 @@
             "timeout": 300,
             "template": {
               "id": "github-pr-reviewer",
-              "version": "1.12.1",
+              "version": "1.13.0",
               "config": {
                 "repos": [
                   "OpenHands/agent-server-gui"
@@ -478,7 +488,8 @@
                 "maintainers": "",
                 "trigger_reviewer": "all-hands-bot",
                 "max_new_per_run": 2,
-                "require_explicit_github_token": true
+                "require_explicit_github_token": true,
+                "selected_llm_profile_ref": ""
               }
             },
             "setup_script_path": "setup.sh"
@@ -521,7 +532,8 @@
         "githubTokenSecret": "GITHUB_REVIEWER_TOKEN",
         "maintainers": "",
         "triggerReviewer": "all-hands-bot",
-        "maxNewPerRun": 2
+        "maxNewPerRun": 2,
+        "selectedLlmProfileRef": ""
       },
       "upload": {
         "request": {
@@ -569,7 +581,7 @@
             "timeout": 300,
             "template": {
               "id": "github-pr-reviewer",
-              "version": "1.12.1",
+              "version": "1.13.0",
               "config": {
                 "repos": [
                   "OpenHands/agent-server-gui"
@@ -580,7 +592,8 @@
                 "maintainers": "",
                 "trigger_reviewer": "all-hands-bot",
                 "max_new_per_run": 2,
-                "require_explicit_github_token": true
+                "require_explicit_github_token": true,
+                "selected_llm_profile_ref": ""
               }
             },
             "repos": [
@@ -625,7 +638,8 @@
         ],
         "githubTokenSecret": "GITHUB_TOKEN_REVIEW",
         "maintainers": "neubig,malhotra5",
-        "maxNewPerRun": 2
+        "maxNewPerRun": 2,
+        "selectedLlmProfileRef": ""
       },
       "preflight": {
         "request": {
@@ -647,7 +661,7 @@
               "timeout": 300,
               "template": {
                 "id": "github-pr-reviewer",
-                "version": "1.12.1",
+                "version": "1.13.0",
                 "config": {
                   "repos": [
                     "OpenHands/automation"
@@ -658,7 +672,8 @@
                   "maintainers": "neubig,malhotra5",
                   "github_token_secret": "GITHUB_TOKEN_REVIEW",
                   "max_new_per_run": 2,
-                  "require_explicit_github_token": true
+                  "require_explicit_github_token": true,
+                  "selected_llm_profile_ref": ""
                 }
               },
               "setup_script_path": "setup.sh"

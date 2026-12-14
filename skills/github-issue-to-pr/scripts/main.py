@@ -79,6 +79,7 @@ _CONFIG_TYPES: dict[str, type] = {
     "agent_secret_names": list,
     "github_token_secret": str,
     "openhands_url": str,
+    "selected_llm_profile_ref": str,
 }
 
 _PULL_REQUEST_MODES = {"draft": True, "ready": False}
@@ -135,6 +136,10 @@ def load_config(directory: Path | None = None) -> dict:
             )
         if key == "max_new_per_run" and value < 1:
             raise SystemExit(f"{CONFIG_FILENAME}: max_new_per_run must be at least 1")
+        if key == "selected_llm_profile_ref" and value and value.strip() != value:
+            raise SystemExit(
+                f"{CONFIG_FILENAME}: selected_llm_profile_ref must not have surrounding whitespace"
+            )
         config[key] = value
     return config
 

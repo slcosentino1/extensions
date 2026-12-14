@@ -6,7 +6,7 @@ import posixpath
 import time
 from collections.abc import Callable
 from urllib.error import HTTPError
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
@@ -113,7 +113,14 @@ class CloudConversations:
         found = self._request("GET", f"/api/v1/app-conversations?ids={conversation_id}")
         return found[0] if found else None
 
-    def start(self, conversation_id, profile_id, title: str, prompt: str) -> None:
+    def start(
+        self,
+        conversation_id,
+        profile_id,
+        title: str,
+        prompt: str,
+        selected_llm_profile_ref: str | None = None,
+    ) -> None:
         body = {
             "conversation_id": str(conversation_id),
             "title": title,
@@ -123,11 +130,58 @@ class CloudConversations:
             # Without one the API launches the member's active profile, or the
             # default settings when none is active.
             body["agent_profile_id"] = str(profile_id)
+        if selected_llm_profile_ref is not None:
+            # Cloud's public AppConversationStartRequest accepts `llm_profile`
+            # as a one-off saved-profile override, alongside agent_profile_id.
+            # It does not accept SDK AgentLaunchAdditions on this endpoint.
+            body["llm_profile"] = selected_llm_profile_ref
         self._request("POST", "/api/v1/app-conversations", body)
 
     def agent_profiles(self) -> list[dict]:
         listing = self._request("GET", "/api/agent-profiles")
         return (listing or {}).get("profiles") or []
+
+    def validate_llm_profile(self, selected_ref: str, profile_id) -> str:
+        """Verify the launch profile allows the selection and return its stable id."""
+        listing = self._request("GET", "/api/agent-profiles") or {}
+        profiles = listing.get("profiles") or []
+        active_id = listing.get("active_agent_profile_id")
+        expected_id = str(profile_id) if profile_id is not None else active_id
+        profile = next(
+            (item for item in profiles if str(item.get("id")) == str(expected_id)),
+            None,
+        )
+        if profile is None:
+            raise RuntimeError(
+                "Cannot verify the selected LLM profile against the active Agent Profile"
+            )
+        name = profile.get("name")
+        if not isinstance(name, str) or not name:
+            raise RuntimeError("Cloud did not return the Agent Profile name")
+        detail = self._request(
+            "GET", f"/api/agent-profiles/{quote(name, safe='')}"
+        ) or {}
+        agent = detail.get("profile") or detail
+        if agent.get("agent_kind") != "openhands":
+            raise ValueError("LLM profile selection requires an OpenHands Agent Profile")
+
+        available = agent.get("available_llm_profile_refs")
+        default_ref = agent.get("llm_profile_ref")
+        if available == "all":
+            return str(profile["id"])
+        allowed = set(available) if isinstance(available, list) else set()
+        if isinstance(default_ref, str) and default_ref:
+            allowed.add(default_ref)
+        if selected_ref not in allowed:
+            raise ValueError(
+                "Selected LLM profile is not allowed by the active Agent Profile"
+            )
+        return str(profile["id"])
+        # The Cloud start endpoint resolves the named saved profile as part of
+        # POST /api/v1/app-conversations and returns an error before a start
+        # task is created when the profile does not exist. Do not use the
+        # unrelated local /api/profiles route here: Cloud profile stores may be
+        # organization-scoped and are served from a different endpoint.
 
     def run(self, conversation: dict) -> None:
         """Start the next turn of an idle conversation on its own Agent Server."""
@@ -200,7 +254,8 @@ class AgentConversationDispatcher:
         payload = json.loads(os.environ["AUTOMATION_EVENT_PAYLOAD"])
         self.automation_id = str(payload["automation_id"])
         self._cloud = None if self.agent_url else CloudConversations()
-        self._restricted_launches_verified = False
+        self._verified_launch_additions: set[str] = set()
+        self._selected_llm_profile_ref = None
         self._workspace: RemoteWorkspace | None = None
         self._secrets = {}
 
@@ -237,6 +292,63 @@ class AgentConversationDispatcher:
         assert self._workspace is not None
         return self._workspace.__exit__(*args)
 
+    def configure_selected_llm_profile_ref(self, value) -> None:
+        """Set the optional worker-level initial LLM profile selection."""
+        self._selected_llm_profile_ref = self._normalize_selected_llm_profile_ref(
+            value
+        )
+
+    @staticmethod
+    def _normalize_selected_llm_profile_ref(value):
+        if value is None or value == "":
+            return None
+        if (
+            not isinstance(value, str)
+            or not value.strip()
+            or value.strip() != value
+            or len(value) > 64
+        ):
+            raise ValueError(
+                "selected_llm_profile_ref must be a profile name of 1 to 64 characters without surrounding whitespace"
+            )
+        return value
+
+    def _validate_selected_llm_profile(self, selected_ref: str) -> None:
+        if self._cloud:
+            pinned_profile_id = self._cloud.validate_llm_profile(
+                selected_ref, self.profile_id
+            )
+            if self.profile_id is None:
+                try:
+                    self.profile_id = UUID(pinned_profile_id)
+                except (TypeError, ValueError) as exc:
+                    raise RuntimeError(
+                        "Cloud did not return a stable Agent Profile ID for the launch"
+                    ) from exc
+            return
+        if AgentLaunchAdditions is None or "selected_llm_profile_ref" not in getattr(
+            AgentLaunchAdditions, "model_fields", {}
+        ):
+            raise RuntimeError(
+                "The installed OpenHands SDK cannot select an initial LLM profile"
+            )
+        self.verify_agent_launch_additions_support({"selected_llm_profile_ref"})
+
+    def _assert_stored_llm_selection(self, record, selected_ref) -> None:
+        """Never send another turn if its persisted initial route is unknown/different."""
+        if not record or "selected_llm_profile_ref" not in record:
+            if selected_ref is not None and record.get("conversation_id"):
+                raise RuntimeError(
+                    "Cannot verify the initial LLM profile of this existing conversation; "
+                    "refusing to send another message"
+                )
+            return
+        if record.get("selected_llm_profile_ref") != selected_ref:
+            raise RuntimeError(
+                "The requested initial LLM profile differs from the existing conversation; "
+                "refusing to change its route"
+            )
+
     def _conversation_workspace(
         self, conversation_id: UUID, working_dir: str | None = None
     ) -> "LocalWorkspace":
@@ -255,6 +367,7 @@ class AgentConversationDispatcher:
         delivery: str,
         prompt: str | Callable[[str], str],
         head: str = "",
+        selected_llm_profile_ref: str | None = None,
     ) -> dict[str, str]:
         """Deliver one revision of `subject`, deduping a repeated head.
 
@@ -272,6 +385,13 @@ class AgentConversationDispatcher:
         conversation_id = uuid5(NAMESPACE_URL, f"{self.automation_id}:{subject}")
         state_key = f"{_CONVERSATION_KEY_PREFIX}{conversation_id}"
         record = _kv_request(state_key, "GET") or {}
+        selected_ref = (
+            self._selected_llm_profile_ref
+            if selected_llm_profile_ref is None
+            else selected_llm_profile_ref
+        )
+        selected_ref = self._normalize_selected_llm_profile_ref(selected_ref)
+        self._assert_stored_llm_selection(record, selected_ref)
 
         same_delivery = record.get("delivery") == delivery
         same_head = bool(head) and record.get("head") == head
@@ -288,10 +408,17 @@ class AgentConversationDispatcher:
                 same_delivery,
                 same_head,
                 can_retry,
+                selected_ref,
             )
         else:
             disposition = self._deliver_local(
-                conversation_id, prompt, same_delivery, same_head, can_retry
+                conversation_id,
+                prompt,
+                same_delivery,
+                same_head,
+                can_retry,
+                selected_ref,
+                record,
             )
 
         if disposition in ("deduplicated", "in_progress"):
@@ -306,6 +433,8 @@ class AgentConversationDispatcher:
             "delivery": delivery,
             "head": head or record.get("head") or "",
         }
+        if selected_ref is not None:
+            new_record["selected_llm_profile_ref"] = selected_ref
         if disposition == "created" and self._cloud:
             new_record["started_at"] = time.time()
         if disposition == "retried":
@@ -324,7 +453,25 @@ class AgentConversationDispatcher:
         record = _kv_request(f"{_CONVERSATION_KEY_PREFIX}{conversation_id}", "GET")
         return (record or {}).get("conversation_id") or None
 
-    def llm_provenance(self, conversation_id: str) -> tuple[str, str] | None:
+    def subject_selected_llm_profile_ref(
+        self, subject: str, conversation_id: str
+    ) -> str | None:
+        """Return a subject's saved launch selection only for its recorded conversation."""
+        key_id = uuid5(NAMESPACE_URL, f"{self.automation_id}:{subject}")
+        record = _kv_request(f"{_CONVERSATION_KEY_PREFIX}{key_id}", "GET")
+        if not record or record.get("conversation_id") != conversation_id:
+            raise RuntimeError(
+                "Cannot verify the initial LLM profile for this review conversation"
+            )
+        return self._normalize_selected_llm_profile_ref(
+            record.get("selected_llm_profile_ref")
+        )
+
+    def llm_provenance(
+        self,
+        conversation_id: str,
+        selected_llm_profile_ref: str | None = None,
+    ) -> tuple[str, str] | None:
         """The LLM profile name and model a conversation runs, or None if it is gone.
 
         Both are read back from the conversation, never from the automation's
@@ -352,9 +499,12 @@ class AgentConversationDispatcher:
             model = conversation.get("current_model_id")
             if model is None and agent.get("kind") != "ACPAgent":
                 model = (agent.get("llm") or {}).get("model")
+        selected_ref = self._normalize_selected_llm_profile_ref(
+            selected_llm_profile_ref
+        )
         launched = conversation.get("launched_agent_profile") or {}
-        profile = "unknown"
-        if launched.get("agent_profile_id"):
+        profile = selected_ref or "unknown"
+        if selected_ref is None and launched.get("agent_profile_id"):
             try:
                 if self._cloud:
                     profiles = self._cloud.agent_profiles()
@@ -381,23 +531,31 @@ class AgentConversationDispatcher:
 
     def verify_restricted_launch_support(self) -> None:
         """Require the serving Agent Server to advertise both launch allowlists."""
-        if self._restricted_launches_verified:
+        required = {"allowed_tool_types", "allowed_skill_names"}
+        self.verify_agent_launch_additions_support(required)
+
+    def verify_agent_launch_additions_support(self, required) -> None:
+        if required <= self._verified_launch_additions:
             return
         try:
             schemas = self._agent_server_get("/openapi.json")["components"]["schemas"]
             properties = schemas["AgentLaunchAdditions"]["properties"]
         except (KeyError, TypeError) as exc:
             raise RuntimeError(
-                "The Agent Server does not expose a verifiable restricted-launch contract"
+                "The Agent Server does not expose a verifiable AgentLaunchAdditions contract"
             ) from exc
-        required = {"allowed_tool_types", "allowed_skill_names"}
         if not required <= properties.keys():
             missing = ", ".join(sorted(required - properties.keys()))
+            capability = (
+                "restricted launches"
+                if {"allowed_tool_types", "allowed_skill_names"} & set(required)
+                else "initial LLM profile selection"
+            )
             raise RuntimeError(
-                "The Agent Server cannot enforce restricted launches; "
+                f"The Agent Server cannot enforce {capability}; "
                 f"its API contract is missing: {missing}"
             )
-        self._restricted_launches_verified = True
+        self._verified_launch_additions.update(required)
 
     def _deliver_cloud(
         self,
@@ -408,6 +566,7 @@ class AgentConversationDispatcher:
         same_delivery,
         same_head,
         can_retry,
+        selected_llm_profile_ref,
     ):
         """Deliver through the OpenHands API; return the disposition and the id.
 
@@ -418,6 +577,16 @@ class AgentConversationDispatcher:
         """
         current_id = record.get("conversation_id") or conversation_id
         conversation = self._cloud.get(current_id)
+
+        if (
+            conversation is not None
+            and selected_llm_profile_ref is not None
+            and "selected_llm_profile_ref" not in record
+        ):
+            raise RuntimeError(
+                "Cannot verify the initial LLM profile of this existing Cloud conversation; "
+                "refusing to send another message"
+            )
 
         if conversation is None:
             started = time.time() - float(record.get("started_at") or 0)
@@ -434,8 +603,14 @@ class AgentConversationDispatcher:
 
         if conversation is None:
             new_id = uuid4() if record else conversation_id
+            if selected_llm_profile_ref is not None:
+                self._validate_selected_llm_profile(selected_llm_profile_ref)
             self._cloud.start(
-                new_id, self.profile_id, subject, _render(prompt, new_id)
+                new_id,
+                self.profile_id,
+                subject,
+                _render(prompt, new_id),
+                selected_llm_profile_ref,
             )
             return "created", new_id
 
@@ -459,7 +634,14 @@ class AgentConversationDispatcher:
         return "resumed", current_id
 
     def _deliver_local(
-        self, conversation_id, prompt, same_delivery, same_head, can_retry
+        self,
+        conversation_id,
+        prompt,
+        same_delivery,
+        same_head,
+        can_retry,
+        selected_llm_profile_ref,
+        record,
     ) -> str:
         if self._workspace is None:
             raise RuntimeError("AgentConversationDispatcher must be used as a context")
@@ -472,6 +654,8 @@ class AgentConversationDispatcher:
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code != 404:
                 raise
+            if selected_llm_profile_ref is not None:
+                self._validate_selected_llm_profile(selected_llm_profile_ref)
             conversation = RemoteConversation.create(
                 self._workspace,
                 StartConversationRequest(
@@ -479,6 +663,13 @@ class AgentConversationDispatcher:
                     conversation_id=conversation_id,
                     agent_profile_id=self.profile_id,
                     secrets=self._secrets,
+                    agent_launch_additions=(
+                        AgentLaunchAdditions(
+                            selected_llm_profile_ref=selected_llm_profile_ref
+                        )
+                        if selected_llm_profile_ref is not None
+                        else None
+                    ),
                     initial_message=SendMessageRequest(
                         content=[TextContent(text=_render(prompt, conversation_id))],
                         run=True,
@@ -489,6 +680,14 @@ class AgentConversationDispatcher:
             disposition = "created"
         try:
             if disposition == "resumed":
+                if (
+                    selected_llm_profile_ref is not None
+                    and "selected_llm_profile_ref" not in record
+                ):
+                    raise RuntimeError(
+                        "Cannot verify the initial LLM profile of this existing conversation; "
+                        "refusing to send another message"
+                    )
                 running = (
                     conversation.state.execution_status
                     == ConversationExecutionStatus.RUNNING
@@ -573,7 +772,13 @@ class AgentConversationDispatcher:
         allowed_skill_names=None,
         max_iterations=500,
         workspace_path=None,
+        selected_llm_profile_ref=None,
     ):
+        if selected_llm_profile_ref is None:
+            selected_llm_profile_ref = self._selected_llm_profile_ref
+        selected_llm_profile_ref = self._normalize_selected_llm_profile_ref(
+            selected_llm_profile_ref
+        )
         restricted = any(
             value is not None
             for value in (
@@ -590,7 +795,15 @@ class AgentConversationDispatcher:
                     "Cloud conversations cannot enforce per-conversation tool, "
                     "Skill, or workspace restrictions"
                 )
-            self._cloud.start(UUID(conversation_id), self.profile_id, subject, prompt)
+            if selected_llm_profile_ref is not None:
+                self._validate_selected_llm_profile(selected_llm_profile_ref)
+            self._cloud.start(
+                UUID(conversation_id),
+                self.profile_id,
+                subject,
+                prompt,
+                selected_llm_profile_ref,
+            )
             return
         if self._workspace is None:
             raise RuntimeError("Dispatcher must be used as a context")
@@ -603,6 +816,11 @@ class AgentConversationDispatcher:
                 raise
             additions = None
             tool_module_qualnames = {}
+            if selected_llm_profile_ref is not None:
+                self._validate_selected_llm_profile(selected_llm_profile_ref)
+                additions = AgentLaunchAdditions(
+                    selected_llm_profile_ref=selected_llm_profile_ref
+                )
             if restricted:
                 self.verify_restricted_launch_support()
                 fields = getattr(AgentLaunchAdditions, "model_fields", {})
@@ -612,20 +830,23 @@ class AgentConversationDispatcher:
                         "The installed OpenHands SDK cannot enforce the required "
                         "planning launch restrictions"
                     )
-                additions = AgentLaunchAdditions(
-                    skills=skills,
-                    system_message_suffix_append=system_message_suffix,
-                    allowed_tool_types=(
+                launch_values = {
+                    "skills": skills,
+                    "system_message_suffix_append": system_message_suffix,
+                    "allowed_tool_types": (
                         sorted(allowed_tool_types)
                         if allowed_tool_types is not None
                         else None
                     ),
-                    allowed_skill_names=(
+                    "allowed_skill_names": (
                         sorted(allowed_skill_names)
                         if allowed_skill_names is not None
                         else None
                     ),
-                )
+                }
+                if selected_llm_profile_ref is not None:
+                    launch_values["selected_llm_profile_ref"] = selected_llm_profile_ref
+                additions = AgentLaunchAdditions(**launch_values)
                 for tool_type, (module_name, class_name) in (
                     _RESTRICTED_TOOL_MODULES.items()
                 ):

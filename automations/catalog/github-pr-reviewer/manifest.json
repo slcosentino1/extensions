@@ -1,6 +1,6 @@
 {
   "id": "github-pr-reviewer",
-  "version": "1.12.1",
+  "version": "1.13.0",
   "name": "GitHub code review",
   "category": "Code review",
   "description": "An agent reviews the open pull requests that need it and posts the review on GitHub.",
@@ -136,11 +136,21 @@
           "help": "Name of the explicit Reviewer GitHub token secret. It must resolve to an account different from each PR author; this automation does not fall back to the connected account.",
           "default": "GITHUB_REVIEWER_TOKEN",
           "required": true
+        },
+        "selectedLlmProfileRef": {
+          "type": "text",
+          "label": "Initial LLM profile",
+          "help": "Optional saved LLM profile name for new Reviewer conversations. It must be allowed by the selected agent profile. Existing conversations keep their original route; a changed setting fails closed when they resume.",
+          "default": "",
+          "required": false,
+          "constraints": {
+            "maxLength": 64
+          }
         }
       }
     },
     "bundle": {
-      "version": "1.12.1",
+      "version": "1.13.0",
       "entrypoint": ".venv/bin/python worker.py",
       "setupScript": "setup.sh",
       "timeout": 300,
@@ -164,10 +174,11 @@
         "review_tone": "{{form.reviewTone}}",
         "maintainers": "{{form.maintainers}}",
         "github_token_secret": "{{form.githubTokenSecret}}",
-        "require_explicit_github_token": true
+        "require_explicit_github_token": true,
+        "selected_llm_profile_ref": "{{form.selectedLlmProfileRef}}"
       }
     },
     "filter": "contains({{form.repositories}}, repository.full_name) && contains(keys(@), 'pull_request') && ((action == 'review_requested' && requested_reviewer.login == '{{form.triggerReviewer}}') || (action == 'submitted' && contains(keys(@), 'review') && review.user.login == '{{form.triggerReviewer}}'))",
-    "message": "Configure the repositories, trigger, review tone, optional maintainer roster, credential name, per-scan new-review bound, and agent profile."
+    "message": "Configure the repositories, trigger, review tone, optional initial LLM profile, maintainer roster, credential name, per-scan new-review bound, and agent profile."
   }
 }
