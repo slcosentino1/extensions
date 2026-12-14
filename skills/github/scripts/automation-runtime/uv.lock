@@ -801,11 +801,11 @@ wheels = [
 
 [[package]]
 name = "filelock"
-version = "4.3.2"
+version = "4.3.3"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/b2/de/99f4266dc2b97503fe35af46d4bf54ea4d434bc322992103145c9de7da95/filelock-4.3.2.tar.gz", hash = "sha256:4f0a21c70447782453c06bb20a9863ee385ead1abaef22049af79289496851b3", size = 744182, upload-time = "2026-11-27T22:58:32.45Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/40/b8/a74f3f881abc18a1c5a79db682eeaef2913703dc9c1b7abb39b880285f5b/filelock-4.3.3.tar.gz", hash = "sha256:91d2427a74e2a5e78a1c94fc348dc8803b5f3f64dc5d6e6bab10bad29278650f", size = 746439, upload-time = "2026-12-04T18:20:48.789Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d7/4f/6429bb372197194e65bb33885cd112c7008c2b9cf7496285874aa274e506/filelock-4.3.2-py3-none-any.whl", hash = "sha256:02a8801bc6b2a80921bf3d7895c63084d53bae2a3c86783adce5ae2b89a1825b", size = 244905, upload-time = "2026-11-27T22:58:31.01Z" },
+    { url = "https://files.pythonhosted.org/packages/89/27/26e0ff3ad56081f0b33527ca308ff7ca75bbb6783013f63ba4f1f6cfa894/filelock-4.3.3-py3-none-any.whl", hash = "sha256:a03c1dac54ffe24bd0e8478b37aa19d8f89186a9ccc90e2acac88ad809deb3b3", size = 245561, upload-time = "2026-12-04T18:20:47.249Z" },
 ]
 
 [[package]]
@@ -1826,15 +1826,15 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "openhands-sdk", url = "https://github.com/slcosentino1/software-agent-sdk-private/releases/download/v1.69.0/openhands_sdk-1.69.0-py3-none-any.whl" },
+    { name = "openhands-sdk", specifier = "==1.69.0" },
     { name = "openhands-task-assessment", extras = ["agent"], path = "openhands_task_assessment-0.2.0-py3-none-any.whl" },
-    { name = "openhands-tools", url = "https://github.com/slcosentino1/software-agent-sdk-private/releases/download/v1.69.0/openhands_tools-1.69.0-py3-none-any.whl" },
+    { name = "openhands-tools", specifier = "==1.69.0" },
 ]
 
 [[package]]
 name = "openhands-sdk"
 version = "1.69.0"
-source = { url = "https://github.com/slcosentino1/software-agent-sdk-private/releases/download/v1.69.0/openhands_sdk-1.69.0-py3-none-any.whl" }
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "agent-client-protocol" },
     { name = "authlib" },
@@ -1857,37 +1857,10 @@ dependencies = [
     { name = "tree-sitter-bash" },
     { name = "websockets" },
 ]
+sdist = { url = "https://files.pythonhosted.org/packages/c4/4f/74d56b705bf42fe989fbddcc38bd468db7e4a95f6fd2c5e5ca17759a168d/openhands_sdk-1.69.0.tar.gz", hash = "sha256:7d292f4fef03e8b36af1886036df17d44e204120facbaf892fc6bb350dabe2c2", size = 923220, upload-time = "2026-12-12T17:46:46.138Z" }
 wheels = [
-    { url = "https://github.com/slcosentino1/software-agent-sdk-private/releases/download/v1.69.0/openhands_sdk-1.69.0-py3-none-any.whl", hash = "sha256:abe20c09beea3d1a7c87083eba8cd984c3d5b845f9919778cc2d40787e667ab9" },
+    { url = "https://files.pythonhosted.org/packages/f5/86/ca35aa3e36f604bc8888bb3711b04da4648a34a9a5feec16ebcd59c05e21/openhands_sdk-1.69.0-py3-none-any.whl", hash = "sha256:22172eab5decd87e7b24cc90c69cf7bdb3a6f9321fe7285d7774863cfb04054b", size = 1086516, upload-time = "2026-12-12T17:46:41.939Z" },
 ]
-
-[package.metadata]
-requires-dist = [
-    { name = "agent-client-protocol", specifier = ">=1.0.0,<1.1.0" },
-    { name = "authlib", specifier = ">=1.9.10" },
-    { name = "boto3", marker = "extra == 'boto3'", specifier = ">=1.44.17" },
-    { name = "certifi", specifier = ">=2026.10.19" },
-    { name = "deprecation", specifier = ">=2.1.0" },
-    { name = "fakeredis", extras = ["lua"], specifier = ">=2.40.0" },
-    { name = "fastmcp", specifier = ">=4.2.0,<5" },
-    { name = "filelock", specifier = ">=4.3.2" },
-    { name = "google-cloud-aiplatform", marker = "extra == 'vertex'", specifier = ">=2.10.0" },
-    { name = "httpx", extras = ["socks"], specifier = ">=0.29.0" },
-    { name = "joserfc", specifier = ">=1.8.0" },
-    { name = "jsonschema", specifier = ">=4.26.0" },
-    { name = "litellm", specifier = ">=1.108.3,<1.109" },
-    { name = "lmnr", specifier = ">=0.7.60,<0.8.0" },
-    { name = "pillow", specifier = ">=13.0.0" },
-    { name = "pydantic", specifier = ">=2.14.4" },
-    { name = "python-frontmatter", specifier = ">=1.3.0" },
-    { name = "python-json-logger", specifier = ">=4.2.0" },
-    { name = "tenacity", specifier = ">=9.1.2" },
-    { name = "toolshield", marker = "extra == 'toolshield'", specifier = ">=0.1.3,<0.2" },
-    { name = "tree-sitter", specifier = ">=0.27.0" },
-    { name = "tree-sitter-bash", specifier = ">=0.25" },
-    { name = "websockets", specifier = ">=12" },
-]
-provides-extras = ["boto3", "toolshield", "vertex"]
 
 [[package]]
 name = "openhands-task-assessment"
@@ -1915,7 +1888,7 @@ provides-extras = ["agent"]
 [[package]]
 name = "openhands-tools"
 version = "1.69.0"
-source = { url = "https://github.com/slcosentino1/software-agent-sdk-private/releases/download/v1.69.0/openhands_tools-1.69.0-py3-none-any.whl" }
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "binaryornot" },
     { name = "browser-use" },
@@ -1931,25 +1904,9 @@ dependencies = [
     { name = "tree-sitter" },
     { name = "tree-sitter-bash" },
 ]
+sdist = { url = "https://files.pythonhosted.org/packages/2c/79/16c712e5a5c4dda1e4a447976c5414b732c5d46db31a47719f2f430f7d1e/openhands_tools-1.69.0.tar.gz", hash = "sha256:ad912b1ae9545405c62e9cffbcde22389cdab23adef32a74e9efacfab0b8cd67", size = 201869, upload-time = "2026-12-12T17:46:47.222Z" }
 wheels = [
-    { url = "https://github.com/slcosentino1/software-agent-sdk-private/releases/download/v1.69.0/openhands_tools-1.69.0-py3-none-any.whl", hash = "sha256:8a1cac42da801b907066731de010870514464ff00a06b0b010dceb5faa838b0f" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "binaryornot", specifier = ">=0.6.0" },
-    { name = "browser-use", specifier = ">=0.8.0" },
-    { name = "cachetools" },
-    { name = "certifi", specifier = ">=2026.10.19" },
-    { name = "filelock", specifier = ">=4.3.2" },
-    { name = "func-timeout", specifier = ">=4.3.5" },
-    { name = "libtmux", specifier = ">=0.70.0" },
-    { name = "openhands-sdk" },
-    { name = "psutil", specifier = ">=7.2.2" },
-    { name = "pydantic", specifier = ">=2.14.4" },
-    { name = "tom-swe", specifier = ">=1.0.3" },
-    { name = "tree-sitter", specifier = ">=0.27.0" },
-    { name = "tree-sitter-bash", specifier = ">=0.23" },
+    { url = "https://files.pythonhosted.org/packages/b7/23/489a55ca8ff424631b36e2ebeae8a12eccb66aa859f506a27bbcd7708acf/openhands_tools-1.69.0-py3-none-any.whl", hash = "sha256:30e04940f8af2249bd2e4019f36a1b9b709e52474d51bab31fe7aceedc0e4336", size = 259956, upload-time = "2026-12-12T17:46:43.301Z" },
 ]
 
 [[package]]
