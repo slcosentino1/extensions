@@ -1900,6 +1900,20 @@ def test_reviewer_explicit_request_bypasses_the_ci_gate(tmp_path, monkeypatch):
     assert _gate_comment_calls(run) == []
 
 
+def test_configured_check_gate_bypass_applies_to_every_eligible_head(
+    tmp_path, monkeypatch
+):
+    _module, run = _reviewer(tmp_path, monkeypatch)
+    run.config["bypass_check_gate"] = True
+    run._classify_check_runs = Mock(side_effect=AssertionError("gate must be skipped"))
+
+    assert run._gate_head(_labeled_pr(), requested=False, scheduled=True) == (
+        "green",
+        "head-2",
+    )
+    run._classify_check_runs.assert_not_called()
+
+
 def test_reviewer_waiting_head_does_not_consume_a_later_green_request(
     tmp_path, monkeypatch
 ):

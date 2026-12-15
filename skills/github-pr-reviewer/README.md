@@ -1,7 +1,7 @@
 # GitHub PR Reviewer
 
-Create an automation that reviews GitHub pull requests when a configurable
-reviewer is requested or a trigger label is applied.
+Create an automation that reviews GitHub pull requests when the configured
+review label is applied.
 
 ## Trigger
 
@@ -11,7 +11,8 @@ This skill is activated by:
 
 ## Features
 
-- Reviews PRs on demand from a GitHub reviewer request or label event
+- Starts reviews from the configured label event; deployments may also enable
+  reviewer-request events
 - Gates each scheduled review on the current head's GitHub-required checks
   before starting an agent, read through the `isRequired` signal, so an optional
   workflow that fails cannot block a mergeable head: a completed `failure`,
@@ -19,7 +20,9 @@ This skill is activated by:
   `in_progress`, or not-yet-reported required check exits with a clear
   waiting-on-checks outcome instead of holding a slot. If the required-check
   signal is unavailable the gate falls back to every current-head check run and
-  workflow run, including a workflow that fails before creating any check run
+  workflow run, including a workflow that fails before creating any check run;
+  an explicit `bypass_check_gate` setting can temporarily skip this gate for all
+  eligible pull requests
 - Dispatches an explicit `all-hands-bot` review request even when required CI is
   red or pending; the CI gate applies to scheduled discovery
 - Ignores checks and workflow runs recorded for an obsolete head, so a stale
@@ -97,7 +100,7 @@ This skill is activated by:
 
 ## Shared repository registry
 
-Reviewer bundle **1.12.0** accepts a `repositories` array in its rendered
+Reviewer bundle **1.12.3** accepts a `repositories` array in its rendered
 `config.json`. Each entry names one independent GitHub repository. A single
 Automation and Reviewer profile can serve the whole array:
 
@@ -105,6 +108,8 @@ Automation and Reviewer profile can serve the whole array:
 {
   "github_token_secret": "GITHUB_REVIEWER_TOKEN",
   "require_explicit_github_token": true,
+  "review_only_labeled_prs": false,
+  "bypass_check_gate": false,
   "max_new_per_run": 2,
   "repositories": [
     {
@@ -136,10 +141,41 @@ are accepted and remain available to their owning workers.
 
 The optional `review` object supports `review_tone` (`concise`, `thorough`, or
 `friendly`) and comma-separated `maintainers`. Omitted review settings inherit
-the top-level values. The label controls label-triggered reviews; existing
-requested-review and scheduled discovery behavior also applies. The global
+the top-level values. The label controls event-triggered reviews. The global
 `max_new_per_run` budget spans all repositories. Registry settings never change
 module globals, so a queued review retains the policy of its source repository.
+
+Two optional top-level settings control intake and CI behavior:
+
+- `review_only_labeled_prs: true` restricts scheduled discovery to pull requests
+  carrying that repository's configured review label. Without it, the normal
+  scheduled backlog and outstanding-review-request behavior remains enabled.
+- `bypass_check_gate: true` skips the deterministic CI gate for every eligible
+  pull request, including failed or pending checks. It defaults to `false` and
+  should only be enabled as an explicit, temporary deployment policy.
+
+The label event is checked in both the Automation filter and the worker. The
+worker accepts the GitHub webhook's `label` object and OpenHands' normalized
+event shape, which may leave the updated label only in `pull_request.labels`.
+Scheduled scans still require the label when `review_only_labeled_prs` is on.
+
+## Bundle versioning
+
+The catalog version and `setup.bundle.version` must match. Increment both for
+every change to a shipped bundle file; never reuse a version for different
+archive contents. Build from a specific source commit, record the archive
+SHA-256 and uploaded bundle ID, and keep the previously assigned upload
+available until the candidate passes setup and a real trigger. If deployed
+behavior differs from source, inspect the uploaded archive, port the required
+fix to the source, and build a new version. The platform deployment runbook
+documents readback and rollback.
+
+Setup downloads the pinned SDK and Tools wheels using the Agent Server secret
+`SDK_REPO_READ_TOKEN`. The downloader verifies both wheel hashes and rewrites
+the requirements to absolute `file://` URLs before pip installs with hash
+checking. Keep the release tag and expected hashes aligned in the downloader
+and requirements file; do not replace the SDK download secret with the
+Reviewer GitHub API token.
 
 The entire array is validated before scanning. Disabled entries are skipped;
 an invalid entry or duplicate stops the scan. All entries use the shared

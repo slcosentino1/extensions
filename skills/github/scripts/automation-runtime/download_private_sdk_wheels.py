@@ -118,18 +118,24 @@ def rewrite_pyproject(path: Path, wheels: dict[str, Path]) -> None:
     path.write_text(text)
 
 
-def rewrite_requirements(path: Path, output_path: Path) -> None:
+def rewrite_requirements(
+    path: Path, output_path: Path, wheels: dict[str, Path]
+) -> None:
     text = path.read_text()
-    for filename in WHEELS:
+    for filename, expected_hash in WHEELS.items():
         private_url = (
             f"https://github.com/{REPOSITORY}/releases/download/v{VERSION}/"
             f"{filename}"
         )
+        wheel_path = wheels.get(filename)
+        if wheel_path is None or not wheel_path.is_file():
+            raise RuntimeError(f"Verified local wheel is missing: {filename}.")
         if text.count(private_url) != 1:
             raise RuntimeError(
                 f"Could not find the pinned URL for {filename} in {path}."
             )
-        text = text.replace(private_url, f".private-sdk-wheels/{filename}", 1)
+        replacement = f"{wheel_path.resolve().as_uri()}#sha256={expected_hash}"
+        text = text.replace(private_url, replacement, 1)
     output_path.write_text(text)
 
 
@@ -148,6 +154,7 @@ def main() -> int:
             rewrite_requirements(
                 args.rewrite_requirements,
                 args.rewrite_requirements.with_name("requirements.authenticated.txt"),
+                wheels,
             )
     except (HTTPError, URLError, TimeoutError, OSError, RuntimeError, ValueError) as exc:
         print(f"::error::{exc}", file=sys.stderr)
