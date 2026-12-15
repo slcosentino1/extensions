@@ -51,3 +51,12 @@ Provide a video or screenshots of testing your PR. e.g. you added a new feature 
 ## Notes
 
 <!-- Optional: migrations, config changes, rollout concerns, follow-ups, or anything reviewers should know. -->
+
+## Automation bundle impact
+
+- [ ] No files referenced by an Automation bundle manifest changed.
+- [ ] A packaged file changed: I bumped the matching bundle version, inspected the new archive, and updated relevant source documentation.
+- [ ] An SDK or Automation runtime dependency/contract changed: I identified affected bundles and documented any required consumer update.
+- [ ] This is a source-only change; after publication and assignment, I will record the upload, hash, and Automation readback. If already deployed, that record is included in this PR.
+
+This checklist is manual today. Automatic bundle-change detection and merge blocking are future work.
