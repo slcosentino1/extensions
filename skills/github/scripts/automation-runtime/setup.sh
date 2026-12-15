@@ -19,9 +19,11 @@ if actual != expected:
 print("Verified the bundled Task Assessment wheel.")
 PYCODE
 
+.venv/bin/python download_private_sdk_wheels.py --rewrite-requirements requirements.txt
+
 .venv/bin/python -m pip install \
   --disable-pip-version-check \
   --no-compile \
   --only-binary=tiktoken \
   --require-hashes \
-  -r requirements.txt
+  -r requirements.authenticated.txt

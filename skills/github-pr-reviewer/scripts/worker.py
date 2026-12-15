@@ -245,6 +245,9 @@ class PullRequestReviewer(GitHubRepository):
     @staticmethod
     def repository_configurations(config):
         """Validate the whole allow-list before starting any repository scan."""
+        for setting in ("review_only_labeled_prs", "bypass_check_gate"):
+            if setting in config and type(config[setting]) is not bool:
+                raise ValueError(f"{setting} must be a boolean")
         registry = "repositories" in config
         entries = config.get("repositories") if registry else (
             config.get("repos") or [config.get("repository")]
@@ -402,12 +405,29 @@ class PullRequestReviewer(GitHubRepository):
         if not raw:
             return None
         outer = json.loads(raw)
+        if isinstance(outer, str):
+            outer = json.loads(outer)
         if not isinstance(outer, dict):
             raise ValueError("Automation event envelope must be an object")
         if outer.get("event") is None:
             return None
         event = outer["event"]
-        payload = event.get("payload") if isinstance(event, dict) else None
+        if isinstance(event, str):
+            event = json.loads(event)
+        if not isinstance(event, dict):
+            raise ValueError("Automation event must be an object")
+        if "payload" in event:
+            payload = event["payload"]
+        elif all(key in event for key in ("action", "repository", "pull_request")):
+            # Some Automation triggers pass the GitHub webhook body directly
+            # as `event`; others wrap it in `event.payload`.
+            payload = event
+        else:
+            # A scheduled run may include Automation event metadata without a
+            # GitHub webhook body. Treat it like the no-event cron envelope.
+            return None
+        if isinstance(payload, str):
+            payload = json.loads(payload)
         if not isinstance(payload, dict):
             raise ValueError("GitHub event payload must be an object")
         return payload
@@ -444,6 +464,24 @@ class PullRequestReviewer(GitHubRepository):
         ):
             return None
         action = payload.get("action")
+        if action == "labeled":
+            event_label = payload.get("label")
+            label = event_label.get("name") if isinstance(event_label, dict) else None
+            expected = self.config.get("trigger_label", workflow.TRIGGER_LABEL)
+            if label is None:
+                # Automation can normalize the event and omit `label`, while
+                # keeping the updated labels on pull_request.
+                label = next(
+                    (
+                        item.get("name")
+                        for item in pr.get("labels", [])
+                        if isinstance(item, dict) and item.get("name") == expected
+                    ),
+                    None,
+                )
+            return pr if label == expected else None
+        if self.config.get("review_only_labeled_prs", False):
+            return None
         if action == "review_requested":
             requested = (
                 (payload.get("requested_reviewer") or {}).get("login") or ""
@@ -1201,6 +1239,8 @@ class PullRequestReviewer(GitHubRepository):
         without starting an agent.
         """
         sha = pr["head"]["sha"]
+        if self.config.get("bypass_check_gate", False):
+            return "green", sha
         if requested:
             return "green", sha
         state, names = self._classify_check_runs(pr)
@@ -1335,6 +1375,15 @@ class PullRequestReviewer(GitHubRepository):
             candidates.append(pr)
         return candidates
 
+    @staticmethod
+    def _label_candidates(prs, label):
+        """Return only PRs carrying the configured label."""
+        return [
+            pr
+            for pr in prs
+            if label in {item.get("name") for item in pr.get("labels", [])}
+        ]
+
     @property
     def _scan_cursor(self):
         """This repository's scan position, created lazily like the intake."""
@@ -1414,14 +1463,18 @@ class PullRequestReviewer(GitHubRepository):
                     continue
                 self.structured_reviews.advance(pending)
         if not event_mode:
-            selector = (
-                self._rotating_window
-                if self.config.get("scan_window", False)
-                else self._scan_candidates
+            candidates = self.gh_pages(
+                "/pulls?state=open&sort=updated&direction=asc"
             )
-            prs = selector(
-                self.gh_pages("/pulls?state=open&sort=updated&direction=asc"), label
-            )
+            if self.config.get("review_only_labeled_prs", False):
+                prs = self._label_candidates(candidates, label)
+            else:
+                selector = (
+                    self._rotating_window
+                    if self.config.get("scan_window", False)
+                    else self._scan_candidates
+                )
+                prs = selector(candidates, label)
         else:
             if candidate and self.github_login.lower() != self.trigger_reviewer:
                 raise RuntimeError(

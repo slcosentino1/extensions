@@ -1,8 +1,8 @@
 ---
 name: github-pr-reviewer
 description: >
-  Create an automation that reviews GitHub pull requests when a configured
-  reviewer is requested or a trigger label is applied. Starts one OpenHands
+  Create an automation that reviews GitHub pull requests when a trigger label
+  is applied. Starts one OpenHands
   review conversation per request with the pull request's exact head checked
   out, and publishes the review to GitHub.
 triggers:

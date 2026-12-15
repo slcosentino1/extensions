@@ -143,6 +143,100 @@ def test_malformed_event_never_falls_back_to_a_scheduled_scan(tmp_path, monkeypa
     gh.assert_not_called()
 
 
+def test_direct_github_event_payload_is_supported(tmp_path, monkeypatch):
+    module = _setup(tmp_path, monkeypatch, _registry())
+    payload = {
+        "repository": {"full_name": "owner/first"},
+        "action": "review_requested",
+        "requested_reviewer": {"login": "review-bot"},
+        "pull_request": {"number": 7},
+    }
+    monkeypatch.setenv("AUTOMATION_EVENT_PAYLOAD", json.dumps({"event": payload}))
+
+    assert module.PullRequestReviewer._event_payload() == payload
+
+
+def test_normalized_label_event_uses_pull_request_labels_when_event_label_is_missing(
+    tmp_path, monkeypatch
+):
+    module = _setup(tmp_path, monkeypatch, _registry())
+    run = object.__new__(module.PullRequestReviewer)
+    run.repository = "owner/first"
+    run.config = {
+        "trigger_label": "first-review",
+        "review_only_labeled_prs": True,
+    }
+    payload = {
+        "action": "labeled",
+        "repository": {"full_name": "owner/first"},
+        "pull_request": {
+            "number": 7,
+            "labels": [{"name": "ordinary"}, {"name": "first-review"}],
+        },
+    }
+
+    assert run._event_candidate(payload) == payload["pull_request"]
+
+
+@pytest.mark.parametrize(
+    "action,label",
+    [("unlabeled", "first-review"), ("labeled", "another-review")],
+)
+def test_label_only_event_rejects_other_actions_and_labels(
+    tmp_path, monkeypatch, action, label
+):
+    module = _setup(tmp_path, monkeypatch, _registry())
+    run = object.__new__(module.PullRequestReviewer)
+    run.repository = "owner/first"
+    run.config = {
+        "trigger_label": "first-review",
+        "review_only_labeled_prs": True,
+    }
+    payload = {
+        "action": action,
+        "label": {"name": label},
+        "repository": {"full_name": "owner/first"},
+        "pull_request": {"number": 7, "labels": [{"name": label}]},
+    }
+
+    assert run._event_candidate(payload) is None
+
+
+def test_label_only_scheduled_selector_excludes_unlabeled_prs(tmp_path, monkeypatch):
+    module = _setup(tmp_path, monkeypatch, _registry())
+    run = object.__new__(module.PullRequestReviewer)
+    run.config = {"review_only_labeled_prs": True}
+    prs = [
+        {"number": 1, "labels": [{"name": "first-review"}]},
+        {"number": 2, "labels": [{"name": "unrelated"}]},
+        {"number": 3, "labels": []},
+    ]
+
+    assert run._label_candidates(prs, "first-review") == [prs[0]]
+
+
+@pytest.mark.parametrize("setting", ["review_only_labeled_prs", "bypass_check_gate"])
+def test_reviewer_policy_flags_must_be_booleans(tmp_path, monkeypatch, setting):
+    module = _setup(tmp_path, monkeypatch, _registry())
+    config = _registry()
+    config[setting] = "true"
+
+    with pytest.raises(ValueError, match=f"{setting} must be a boolean"):
+        module.PullRequestReviewer.repository_configurations(config)
+
+
+def test_automation_event_metadata_without_webhook_body_is_scheduled_run(
+    tmp_path, monkeypatch
+):
+    module = _setup(tmp_path, monkeypatch, _registry())
+    monkeypatch.setenv(
+        "AUTOMATION_EVENT_PAYLOAD",
+        json.dumps({"automation_id": "id", "event": {"trigger": "schedule"}}),
+    )
+
+    assert module.PullRequestReviewer._event_payload() is None
+
+
 def test_null_event_in_scheduled_envelope_remains_supported(tmp_path, monkeypatch):
     module = _setup(tmp_path, monkeypatch, _registry())
     monkeypatch.setenv("AUTOMATION_EVENT_PAYLOAD", json.dumps({"automation_id": "id", "event": None}))
