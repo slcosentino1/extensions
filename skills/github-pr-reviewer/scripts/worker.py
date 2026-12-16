@@ -1510,12 +1510,17 @@ class PullRequestReviewer(GitHubRepository):
                     continue
                 trigger_label = label if (not event_mode and has_label) else None
                 unrequested_candidate = False
-                if event_mode or has_label:
-                    trigger = (
-                        self._latest_reviewer_request(pr["number"])
-                        if event_mode
-                        else self.latest_label_event(pr["number"])
-                    )
+                if event_mode and payload.get("action") == "labeled":
+                    # A label delivery is keyed by the label event itself; it
+                    # does not imply that a GitHub reviewer was requested.
+                    trigger = self.latest_label_event(pr["number"])
+                    trigger_label = label if has_label else None
+                    delivery_key = None
+                elif event_mode:
+                    trigger = self._latest_reviewer_request(pr["number"])
+                    delivery_key = None
+                elif has_label:
+                    trigger = self.latest_label_event(pr["number"])
                     delivery_key = None
                 elif requested:
                     # The outstanding request is the trigger, so its own event
@@ -1544,6 +1549,12 @@ class PullRequestReviewer(GitHubRepository):
                     # request can predate the issue-event window, and that
                     # review must still be reconciled.
                     if submitted_review is None:
+                        print(json.dumps({
+                            "repository": self.repository,
+                            "pr": pr["number"],
+                            "action": payload.get("action") if payload else "scheduled",
+                            "disposition": "review-trigger-not-found",
+                        }), flush=True)
                         continue
                 # A head this account already reviewed, with no clarifying
                 # comment since, is done: another conversation would publish a
