@@ -100,7 +100,7 @@ This skill is activated by:
 
 ## Shared repository registry
 
-Reviewer bundle **1.12.3** accepts a `repositories` array in its rendered
+Reviewer bundle **1.12.4** accepts a `repositories` array in its rendered
 `config.json`. Each entry names one independent GitHub repository. A single
 Automation and Reviewer profile can serve the whole array:
 
@@ -160,6 +160,8 @@ event shape, which may leave the updated label only in `pull_request.labels`.
 Scheduled scans still require the label when `review_only_labeled_prs` is on.
 
 ## Bundle versioning
+
+Bundle **1.12.4** treats a configured `pull_request.labeled` delivery as a label-triggered review directly. A label application no longer depends on a separate bot reviewer-request event; the worker reconciles the label event for the selected pull request before dispatching the review.
 
 The catalog version and `setup.bundle.version` must match. Increment both for
 every change to a shipped bundle file; never reuse a version for different
@@ -347,3 +349,4 @@ Publication is **not guaranteed exactly once**. GitHub cannot reject a review PO
 based on an expired lease or require the head to remain unchanged. The worker pins
 `commit_id` and rechecks the head, but a push can still race the POST. JSON validation
 cannot prove that written evidence claims are true.
+

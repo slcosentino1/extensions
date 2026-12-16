@@ -1,6 +1,6 @@
 {
   "id": "github-pr-reviewer",
-  "version": "1.12.3",
+  "version": "1.12.4",
   "name": "GitHub code review",
   "category": "Code review",
   "description": "An agent reviews GitHub pull requests when the configured review label is applied and posts the review on GitHub.",
@@ -140,7 +140,7 @@
       }
     },
     "bundle": {
-      "version": "1.12.3",
+      "version": "1.12.4",
       "entrypoint": ".venv/bin/python worker.py",
       "setupScript": "setup.sh",
       "timeout": 300,
