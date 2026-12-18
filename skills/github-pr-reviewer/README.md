@@ -36,6 +36,14 @@ This skill is activated by:
   their current head is green and carries no review yet, keyed by
   repository/PR/head so a repeat scan never duplicates a conversation or review
   and a changed head becomes eligible again
+- Records a durable per-PR/head review lifecycle (`review-lifecycle-<uuid5>` in
+  Automation KV) with CAS dispatch leases, generation tracking, terminal
+  completed/stale states, and requeue support. Completed heads are not
+  reprocessed by repeated scans/labels unless a human clarification reopens
+  them; a new head increments generation and becomes eligible, and stale heads
+  are marked stale. The lifecycle marker/completed timestamp is updated when the
+  review completion handler reconciles a submitted review, while existing
+  review markers remain the idempotent publication trail.
 - Examines the whole unrequested backlog on each scheduled scan, while the
   global `max_new_per_run` quota limits only newly created review conversations;
   blocked or pending heads consume no launch slot

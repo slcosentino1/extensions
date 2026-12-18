@@ -352,6 +352,19 @@ class PullRequestReviewer(GitHubRepository):
 
         return StructuredReviews(self)
 
+    def _review_lifecycle_store(self):
+        store = self.__dict__.get("_review_lifecycle")
+        if store is not None:
+            return store
+        if not workflow._kv_available():
+            return None
+        try:
+            from review_lifecycle import AutomationKVClient, ReviewLifecycleStore
+
+            return ReviewLifecycleStore(AutomationKVClient())
+        except Exception:  # noqa: BLE001 - lifecycle is an additive guard
+            return None
+
     @property
     def intake(self):
         """The intake this run registers eligible candidates with.
@@ -754,11 +767,43 @@ class PullRequestReviewer(GitHubRepository):
                     flush=True,
                 )
         current = self.gh("GET", f"/pulls/{pr['number']}")
+        lifecycle = self._review_lifecycle_store()
         if current["head"]["sha"] != pr["head"]["sha"]:
+            if lifecycle is not None:
+                try:
+                    lifecycle.mark_stale(
+                        self.repository,
+                        pr["number"],
+                        head_sha,
+                        reason=(
+                            "head changed from "
+                            f"{head_sha} to {current['head']['sha']}"
+                        ),
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
             # Treat this scan as handled so it cannot redeliver the stale head.
             # Scheduled mode leaves its label in place; event mode requires a
             # fresh review request for the new head.
             return True
+        if lifecycle is not None:
+            try:
+                latest = max(
+                    completed,
+                    key=lambda item: item.get("submitted_at") or "",
+                )
+                lifecycle.mark_completed(
+                    self.repository,
+                    pr["number"],
+                    head_sha,
+                    completed_at=latest.get("submitted_at") or "",
+                    review_url=latest.get("html_url"),
+                    conversation_id=self.dispatcher.subject_conversation(
+                        f"{self.repository_id}:pr:{pr['number']}"
+                    ),
+                )
+            except Exception:  # noqa: BLE001 - existing completion remains authoritative
+                pass
         if label:
             self.gh("DELETE", f"/issues/{pr['number']}/labels/{quote(label, safe='')}")
         return True
@@ -1525,6 +1570,46 @@ class PullRequestReviewer(GitHubRepository):
                     if event_mode or has_label or requested:
                         raise RuntimeError(identity_conflict)
                     continue
+                lifecycle = self._review_lifecycle_store()
+                if lifecycle is not None:
+                    try:
+                        from review_lifecycle import ReviewLifecycleStatus
+
+                        lifecycle_state = lifecycle.get(
+                            self.repository, pr["number"]
+                        )
+                    except Exception:  # noqa: BLE001 - fall back to existing guards
+                        lifecycle_state = None
+                    if (
+                        lifecycle_state is not None
+                        and lifecycle_state.status
+                        is ReviewLifecycleStatus.COMPLETED
+                        and lifecycle_state.head_sha == pr["head"]["sha"]
+                        and not self._clarified_since(
+                            pr["number"], lifecycle_state.completed_at or ""
+                        )
+                    ):
+                        if has_label:
+                            try:
+                                self.gh(
+                                    "DELETE",
+                                    f"/issues/{pr['number']}/labels/"
+                                    f"{quote(label, safe='')}",
+                                )
+                            except Exception:  # noqa: BLE001 - cleanup is best effort
+                                pass
+                        print(
+                            json.dumps(
+                                {
+                                    "repository": self.repository,
+                                    "pr": pr["number"],
+                                    "head_sha": pr["head"]["sha"],
+                                    "disposition": "review-lifecycle-completed",
+                                }
+                            ),
+                            flush=True,
+                        )
+                        continue
                 trigger_label = label if (not event_mode and has_label) else None
                 unrequested_candidate = False
                 if event_mode and payload.get("action") == "labeled":
@@ -1749,16 +1834,60 @@ class PullRequestReviewer(GitHubRepository):
                 label=trigger_label,
                 trigger=trigger,
             )
-        result = self.dispatcher.deliver(
-            subject=f"{repository_id}:pr:{pr['number']}",
-            delivery=delivery_key or f"{trigger['id']}:{sha}",
-            # The dispatcher names the conversation it delivers to, so the
-            # prompt can carry that conversation's review marker.
-            prompt=lambda conversation_id: self._prompt(
-                pr, trigger, trigger_label, delivery_key, conversation_id
-            ),
-            head=sha,
-        )
+        lifecycle = self._review_lifecycle_store()
+        lifecycle_lease = None
+        if lifecycle is not None:
+            from review_lifecycle import ReviewLifecycleStatus
+
+            lifecycle_lease = lifecycle.claim_start(
+                self.repository, pr["number"], sha
+            )
+            if lifecycle_lease is None:
+                print(
+                    json.dumps(
+                        {
+                            "repository": self.repository,
+                            "pr": pr["number"],
+                            "head_sha": sha,
+                            "disposition": "review-lifecycle-claimed-elsewhere",
+                        }
+                    ),
+                    flush=True,
+                )
+                return {"disposition": "deduplicated", "conversation_id": ""}
+        try:
+            result = self.dispatcher.deliver(
+                subject=f"{repository_id}:pr:{pr['number']}",
+                delivery=delivery_key or f"{trigger['id']}:{sha}",
+                # The dispatcher names the conversation it delivers to, so the
+                # prompt can carry that conversation's review marker.
+                prompt=lambda conversation_id: self._prompt(
+                    pr, trigger, trigger_label, delivery_key, conversation_id
+                ),
+                head=sha,
+            )
+        except Exception as exc:  # noqa: BLE001 - preserve lifecycle failure state
+            if lifecycle_lease is not None:
+                try:
+                    lifecycle_lease.save(last_error=f"{type(exc).__name__}: {exc}")
+                    lifecycle_lease.release()
+                except Exception:  # noqa: BLE001
+                    pass
+            raise
+        if lifecycle_lease is not None:
+            try:
+                lifecycle_lease.save(
+                    conversation_id=result.get("conversation_id"),
+                    status=ReviewLifecycleStatus.ACTIVE,
+                    lease_owner=None,
+                    lease_until=None,
+                )
+                lifecycle_lease.closed = True
+            except Exception:  # noqa: BLE001 - existing delivery state remains authoritative
+                try:
+                    lifecycle_lease.release()
+                except Exception:  # noqa: BLE001
+                    pass
         print(
             json.dumps(
                 {
