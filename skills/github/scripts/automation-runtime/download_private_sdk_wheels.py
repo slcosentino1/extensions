@@ -14,16 +14,16 @@ from urllib.request import Request, urlopen
 
 
 REPOSITORY = "slcosentino1/software-agent-sdk-private"
-VERSION = "1.69.0"
+VERSION = "1.69.1"
 RELEASE_API = (
     f"https://api.github.com/repos/{REPOSITORY}/releases/tags/v{VERSION}"
 )
 WHEELS = {
-    "openhands_sdk-1.69.0-py3-none-any.whl": (
-        "1baf2350f302f2cc6230743a03bbc74736e32e2243fd1a3d9881f127b2ece57c"
+    "openhands_sdk-1.69.1-py3-none-any.whl": (
+        "c8b29260152cf727ad440edf476f7f880bd8218500ac78221494c4109b65d09e"
     ),
-    "openhands_tools-1.69.0-py3-none-any.whl": (
-        "5d187596ca141727a0fc7065c1a2c4d7ebe4c512357551f5df2b8ff1336def98"
+    "openhands_tools-1.69.1-py3-none-any.whl": (
+        "b874ad280e51da122cf56bfae150796cfb04138ba368c7b6d653b42cba2ae168"
     ),
 }
 SECRET_NAME = "SDK_REPO_READ_TOKEN"
