@@ -1826,15 +1826,15 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "openhands-sdk", url = "https://github.com/slcosentino1/software-agent-sdk-private/releases/download/v1.69.0/openhands_sdk-1.69.0-py3-none-any.whl" },
+    { name = "openhands-sdk", url = "https://github.com/slcosentino1/software-agent-sdk-private/releases/download/v1.69.1/openhands_sdk-1.69.1-py3-none-any.whl" },
     { name = "openhands-task-assessment", extras = ["agent"], path = "openhands_task_assessment-0.2.0-py3-none-any.whl" },
-    { name = "openhands-tools", url = "https://github.com/slcosentino1/software-agent-sdk-private/releases/download/v1.69.0/openhands_tools-1.69.0-py3-none-any.whl" },
+    { name = "openhands-tools", url = "https://github.com/slcosentino1/software-agent-sdk-private/releases/download/v1.69.1/openhands_tools-1.69.1-py3-none-any.whl" },
 ]
 
 [[package]]
 name = "openhands-sdk"
 version = "1.69.0"
-source = { url = "https://github.com/slcosentino1/software-agent-sdk-private/releases/download/v1.69.0/openhands_sdk-1.69.0-py3-none-any.whl" }
+source = { url = "https://github.com/slcosentino1/software-agent-sdk-private/releases/download/v1.69.1/openhands_sdk-1.69.1-py3-none-any.whl" }
 dependencies = [
     { name = "agent-client-protocol" },
     { name = "authlib" },
@@ -1858,7 +1858,7 @@ dependencies = [
     { name = "websockets" },
 ]
 wheels = [
-    { url = "https://github.com/slcosentino1/software-agent-sdk-private/releases/download/v1.69.0/openhands_sdk-1.69.0-py3-none-any.whl", hash = "sha256:1baf2350f302f2cc6230743a03bbc74736e32e2243fd1a3d9881f127b2ece57c" },
+    { url = "https://github.com/slcosentino1/software-agent-sdk-private/releases/download/v1.69.1/openhands_sdk-1.69.1-py3-none-any.whl", hash = "sha256:c8b29260152cf727ad440edf476f7f880bd8218500ac78221494c4109b65d09e" },
 ]
 
 [package.metadata]
@@ -1915,7 +1915,7 @@ provides-extras = ["agent"]
 [[package]]
 name = "openhands-tools"
 version = "1.69.0"
-source = { url = "https://github.com/slcosentino1/software-agent-sdk-private/releases/download/v1.69.0/openhands_tools-1.69.0-py3-none-any.whl" }
+source = { url = "https://github.com/slcosentino1/software-agent-sdk-private/releases/download/v1.69.1/openhands_tools-1.69.1-py3-none-any.whl" }
 dependencies = [
     { name = "binaryornot" },
     { name = "browser-use" },
@@ -1932,7 +1932,7 @@ dependencies = [
     { name = "tree-sitter-bash" },
 ]
 wheels = [
-    { url = "https://github.com/slcosentino1/software-agent-sdk-private/releases/download/v1.69.0/openhands_tools-1.69.0-py3-none-any.whl", hash = "sha256:5d187596ca141727a0fc7065c1a2c4d7ebe4c512357551f5df2b8ff1336def98" },
+    { url = "https://github.com/slcosentino1/software-agent-sdk-private/releases/download/v1.69.1/openhands_tools-1.69.1-py3-none-any.whl", hash = "sha256:b874ad280e51da122cf56bfae150796cfb04138ba368c7b6d653b42cba2ae168" },
 ]
 
 [package.metadata]

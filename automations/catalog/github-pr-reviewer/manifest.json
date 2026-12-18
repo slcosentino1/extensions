@@ -1,6 +1,6 @@
 {
   "id": "github-pr-reviewer",
-  "version": "1.13.1",
+  "version": "1.13.2",
   "name": "GitHub code review",
   "category": "Code review",
   "description": "An agent reviews GitHub pull requests when the configured review label is applied and posts the review on GitHub.",
@@ -150,7 +150,7 @@
       }
     },
     "bundle": {
-      "version": "1.13.1",
+      "version": "1.13.2",
       "entrypoint": ".venv/bin/python worker.py",
       "setupScript": "setup.sh",
       "timeout": 300,
@@ -161,6 +161,7 @@
         "maintainer_handoff.py": "skills/github-pr-reviewer/scripts/maintainer_handoff.py",
         "worker.py": "skills/github-pr-reviewer/scripts/worker.py",
         "publication.py": "skills/github-pr-reviewer/scripts/publication.py",
+      "review_lifecycle.py": "skills/github-pr-reviewer/scripts/review_lifecycle.py",
         "setup.sh": "skills/github/scripts/automation-runtime/setup.sh",
         "download_private_sdk_wheels.py": "skills/github/scripts/automation-runtime/download_private_sdk_wheels.py",
         "requirements.txt": "skills/github/scripts/automation-runtime/requirements.txt",
