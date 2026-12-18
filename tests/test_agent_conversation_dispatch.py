@@ -1,4 +1,5 @@
 import json
+import sys
 from unittest.mock import MagicMock
 from urllib.error import HTTPError
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -31,6 +32,7 @@ def _restricted_launch_openapi():
                     "properties": {
                         "allowed_tool_types": {},
                         "allowed_skill_names": {},
+                        "selected_llm_profile_ref": {},
                     }
                 }
             }
@@ -122,6 +124,142 @@ def test_new_subject_uses_selected_profile_and_persists_mapping(monkeypatch, tmp
     }
 
 
+def test_new_subject_transports_explicit_llm_profile(monkeypatch, tmp_path):
+    state = {}
+    _fake_kv(monkeypatch, state)
+    monkeypatch.setattr(agent_conversation, "_register_tools", lambda: None)
+    monkeypatch.setenv("WORKSPACE_BASE", str(tmp_path))
+    workspace = MagicMock()
+    workspace.__enter__.return_value = workspace
+    workspace.working_dir = str(tmp_path)
+    workspace.get_secrets.return_value = {}
+    monkeypatch.setattr(agent_conversation, "RemoteWorkspace", lambda **_: workspace)
+    missing = agent_conversation.httpx.HTTPStatusError(
+        "missing", request=MagicMock(), response=MagicMock(status_code=404)
+    )
+    monkeypatch.setattr(
+        agent_conversation.RemoteConversation, "attach", MagicMock(side_effect=missing)
+    )
+    create = MagicMock(return_value=MagicMock())
+    monkeypatch.setattr(agent_conversation.RemoteConversation, "create", create)
+    contract = {
+        "components": {
+            "schemas": {
+                "AgentLaunchAdditions": {
+                    "properties": {"selected_llm_profile_ref": {}}
+                }
+            }
+        }
+    }
+    verify = MagicMock(return_value=contract)
+    monkeypatch.setattr(
+        agent_conversation.AgentConversationDispatcher,
+        "_agent_server_get",
+        verify,
+    )
+
+    with _dispatcher(monkeypatch) as dispatcher:
+        dispatcher.configure_selected_llm_profile_ref("fast")
+        result = dispatcher.deliver("repo:issue:7", "revision-1", "work")
+
+    request = create.call_args.args[1]
+    assert request.agent_launch_additions.selected_llm_profile_ref == "fast"
+    assert state[_state_key("repo:issue:7")] == {
+        "subject": "repo:issue:7",
+        "conversation_id": result["conversation_id"],
+        "delivery": "revision-1",
+        "head": "",
+        "selected_llm_profile_ref": "fast",
+    }
+    verify.assert_called_once_with("/openapi.json")
+
+
+def test_explicit_llm_profile_fails_before_create_without_server_support(
+    monkeypatch, tmp_path
+):
+    state = {}
+    _fake_kv(monkeypatch, state)
+    monkeypatch.setattr(agent_conversation, "_register_tools", lambda: None)
+    monkeypatch.setenv("WORKSPACE_BASE", str(tmp_path))
+    workspace = MagicMock()
+    workspace.__enter__.return_value = workspace
+    workspace.working_dir = str(tmp_path)
+    workspace.get_secrets.return_value = {}
+    monkeypatch.setattr(agent_conversation, "RemoteWorkspace", lambda **_: workspace)
+    missing = agent_conversation.httpx.HTTPStatusError(
+        "missing", request=MagicMock(), response=MagicMock(status_code=404)
+    )
+    monkeypatch.setattr(
+        agent_conversation.RemoteConversation, "attach", MagicMock(side_effect=missing)
+    )
+    create = MagicMock()
+    monkeypatch.setattr(agent_conversation.RemoteConversation, "create", create)
+    monkeypatch.setattr(
+        agent_conversation.AgentConversationDispatcher,
+        "_agent_server_get",
+        lambda *_: {"components": {"schemas": {"AgentLaunchAdditions": {"properties": {}}}}},
+    )
+
+    with _dispatcher(monkeypatch) as dispatcher:
+        dispatcher.configure_selected_llm_profile_ref("fast")
+        with pytest.raises(RuntimeError, match="missing: selected_llm_profile_ref"):
+            dispatcher.deliver("repo:issue:7", "revision-1", "work")
+
+    create.assert_not_called()
+    assert state == {}
+
+
+def test_changed_llm_profile_fails_before_resuming_a_conversation(monkeypatch):
+    state = {
+        _state_key("repo:pr:9"): {
+            "subject": "repo:pr:9",
+            "conversation_id": "22222222-2222-4222-8222-222222222222",
+            "delivery": "head-1",
+            "selected_llm_profile_ref": "fast",
+        }
+    }
+    _fake_kv(monkeypatch, state)
+    monkeypatch.setattr(agent_conversation, "_register_tools", lambda: None)
+    workspace = MagicMock()
+    workspace.__enter__.return_value = workspace
+    workspace.get_secrets.return_value = {}
+    monkeypatch.setattr(agent_conversation, "RemoteWorkspace", lambda **_: workspace)
+    attach = MagicMock()
+    monkeypatch.setattr(agent_conversation.RemoteConversation, "attach", attach)
+
+    with _dispatcher(monkeypatch) as dispatcher:
+        dispatcher.configure_selected_llm_profile_ref("slow")
+        with pytest.raises(RuntimeError, match="differs from the existing conversation"):
+            dispatcher.deliver("repo:pr:9", "head-2", "new")
+
+    attach.assert_not_called()
+
+
+def test_explicit_llm_profile_refuses_untracked_existing_conversation(monkeypatch):
+    state = {}
+    _fake_kv(monkeypatch, state)
+    monkeypatch.setattr(agent_conversation, "_register_tools", lambda: None)
+    workspace = MagicMock()
+    workspace.__enter__.return_value = workspace
+    workspace.get_secrets.return_value = {}
+    monkeypatch.setattr(agent_conversation, "RemoteWorkspace", lambda **_: workspace)
+    conversation = MagicMock()
+    monkeypatch.setattr(
+        agent_conversation.RemoteConversation,
+        "attach",
+        MagicMock(return_value=conversation),
+    )
+
+    with _dispatcher(monkeypatch) as dispatcher:
+        dispatcher.configure_selected_llm_profile_ref("fast")
+        with pytest.raises(RuntimeError, match="Cannot verify the initial LLM profile"):
+            dispatcher.deliver("repo:pr:9", "head-2", "new")
+
+    conversation.send_message.assert_not_called()
+    conversation.run.assert_not_called()
+    conversation.close.assert_called_once_with()
+
+
 def test_review_work_uses_configured_local_workspace(monkeypatch, tmp_path):
     monkeypatch.setattr(agent_conversation, "_register_tools", lambda: None)
     monkeypatch.setenv("WORKSPACE_BASE", str(tmp_path))
@@ -198,6 +336,7 @@ def test_restricted_review_work_carries_launch_policy_and_repository_workspace(
             allowed_skill_names=frozenset({"implementation-planning"}),
             max_iterations=24,
             workspace_path=str(tmp_path / "repo"),
+            selected_llm_profile_ref="fast",
         )
 
     request = create.call_args.args[1]
@@ -214,11 +353,13 @@ def test_restricted_review_work_carries_launch_policy_and_repository_workspace(
     ]
     assert request.agent_launch_additions.skills[0].name == "implementation-planning"
     assert request.agent_launch_additions.system_message_suffix_append == "read-only"
+    assert request.agent_launch_additions.selected_llm_profile_ref == "fast"
     assert request.tool_module_qualnames == {
         "glob": "openhands.tools.glob.definition",
         "grep": "openhands.tools.grep.definition",
     }
-    verify_contract.assert_called_once_with("/openapi.json")
+    assert verify_contract.call_count == 2
+    verify_contract.assert_called_with("/openapi.json")
     conversation.close.assert_called_once_with()
 
 
@@ -626,10 +767,19 @@ class _FakeCloud:
     def get(self, conversation_id):
         return self.conversation
 
-    def start(self, conversation_id, profile_id, title, prompt):
+    def start(self, conversation_id, profile_id, title, prompt, selected_llm_profile_ref=None):
         self.started.append(
-            {"id": str(conversation_id), "profile": str(profile_id), "prompt": prompt}
+            {
+                "id": str(conversation_id),
+                "profile": str(profile_id),
+                "prompt": prompt,
+                "llm_profile": selected_llm_profile_ref,
+            }
         )
+
+    def validate_llm_profile(self, selected_ref, profile_id):
+        self.validated = (selected_ref, profile_id)
+        return str(profile_id or "11111111-1111-4111-8111-111111111111")
 
     def agent_profiles(self):
         if self.profiles is None:
@@ -643,12 +793,17 @@ class _FakeCloud:
         pass
 
 
-def _cloud_dispatcher(monkeypatch, cloud):
+def _cloud_dispatcher(
+    monkeypatch,
+    cloud,
+    profile_id="11111111-1111-4111-8111-111111111111",
+):
     monkeypatch.delenv("AGENT_SERVER_URL", raising=False)
     monkeypatch.setenv("SESSION_API_KEY", "session")
-    monkeypatch.setenv(
-        "AUTOMATION_AGENT_PROFILE_ID", "11111111-1111-4111-8111-111111111111"
-    )
+    if profile_id is None:
+        monkeypatch.delenv("AUTOMATION_AGENT_PROFILE_ID", raising=False)
+    else:
+        monkeypatch.setenv("AUTOMATION_AGENT_PROFILE_ID", profile_id)
     monkeypatch.setenv(
         "AUTOMATION_EVENT_PAYLOAD", json.dumps({"automation_id": "automation-1"})
     )
@@ -671,6 +826,111 @@ def test_cloud_run_starts_a_new_subject_with_the_selected_profile(monkeypatch):
     [started] = cloud.started
     assert started["profile"] == "11111111-1111-4111-8111-111111111111"
     assert state[_state_key("repo:pr:7")]["conversation_id"] == started["id"]
+
+
+def test_cloud_run_transports_explicit_llm_profile_without_shared_profile_mutation(
+    monkeypatch,
+):
+    state = {}
+    _fake_kv(monkeypatch, state)
+    cloud = _FakeCloud()
+
+    with _cloud_dispatcher(monkeypatch, cloud) as dispatcher:
+        dispatcher.configure_selected_llm_profile_ref("fast")
+        result = dispatcher.deliver("repo:pr:8", "head-1", "review it")
+
+    [started] = cloud.started
+    assert cloud.validated == (
+        "fast",
+        agent_conversation.UUID("11111111-1111-4111-8111-111111111111"),
+    )
+    assert started["llm_profile"] == "fast"
+    assert state[_state_key("repo:pr:8")]["selected_llm_profile_ref"] == "fast"
+    assert result["disposition"] == "created"
+
+
+def test_cloud_pins_active_agent_profile_when_selection_is_explicit(monkeypatch):
+    state = {}
+    _fake_kv(monkeypatch, state)
+    cloud = _FakeCloud()
+    with _cloud_dispatcher(monkeypatch, cloud, profile_id=None) as dispatcher:
+        dispatcher.configure_selected_llm_profile_ref("fast")
+        dispatcher.deliver("repo:pr:10", "head-1", "review it")
+
+    [started] = cloud.started
+    assert started["profile"] == "11111111-1111-4111-8111-111111111111"
+    assert dispatcher.profile_id == agent_conversation.UUID(started["profile"])
+
+
+def test_cloud_start_uses_native_llm_profile_field_and_checks_profile_scope(
+    monkeypatch,
+):
+    monkeypatch.setenv("OPENHANDS_CLOUD_API_URL", "https://cloud.example")
+    monkeypatch.setenv("OPENHANDS_API_KEY", "test-key")
+    cloud = agent_conversation.CloudConversations()
+    calls = []
+
+    def request(method, url, body=None, headers=None):
+        calls.append((method, url, body))
+        if url == "/api/agent-profiles":
+            return {
+                "active_agent_profile_id": "agent-1",
+                "profiles": [{"id": "agent-1", "name": "reviewer"}],
+            }
+        if url == "/api/agent-profiles/reviewer":
+            return {
+                "profile": {
+                    "agent_kind": "openhands",
+                    "llm_profile_ref": "fast",
+                    "available_llm_profile_refs": ["fast", "smart"],
+                }
+            }
+        if url == "/api/profiles":
+            return {
+                "profiles": [
+                    {"name": "fast"},
+                    {"name": "smart"},
+                    {"name": "other"},
+                ]
+            }
+        return {}
+
+    monkeypatch.setattr(cloud, "_request", request)
+    assert cloud.validate_llm_profile("smart", None) == "agent-1"
+    with pytest.raises(ValueError, match="not allowed"):
+        cloud.validate_llm_profile("other", None)
+
+    cloud.start(
+        "22222222-2222-4222-8222-222222222222",
+        "agent-1",
+        "subject",
+        "review",
+        "smart",
+    )
+    [(_, url, body)] = [call for call in calls if call[0] == "POST"]
+    assert url == "/api/v1/app-conversations"
+    assert body["agent_profile_id"] == "agent-1"
+    assert body["llm_profile"] == "smart"
+    assert "agent_launch_additions" not in body
+
+
+def test_run_repositories_configures_dispatcher_from_worker_config(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["worker.py"])
+    (tmp_path / "config.json").write_text(
+        json.dumps({"repos": [], "selected_llm_profile_ref": "fast"})
+    )
+    dispatcher = MagicMock()
+
+    class NoRepositories:
+        @staticmethod
+        def repository_configurations(config):
+            return []
+
+    assert github_client.run_repositories(
+        NoRepositories, dispatcher=dispatcher
+    ) is None
+    dispatcher.configure_selected_llm_profile_ref.assert_called_once_with("fast")
 
 
 def test_cloud_planning_fails_closed_when_restrictions_are_requested(monkeypatch):
@@ -863,6 +1123,9 @@ def test_cloud_llm_provenance_reads_the_conversation_and_its_launch_profile(
         "review-sonnet",
         "anthropic/claude-sonnet-4-5",
     )
+    assert current.llm_provenance(
+        "conversation", selected_llm_profile_ref="one-off-review"
+    ) == ("one-off-review", "anthropic/claude-sonnet-4-5")
     # An agent profile edited since launch, or one that cannot be read, cannot
     # name the LLM profile the conversation started with; its model is known.
     assert edited.llm_provenance("conversation") == (
@@ -890,6 +1153,24 @@ def test_subject_conversation_is_this_automations_recorded_conversation(monkeypa
         == "22222222-2222-4222-8222-222222222222"
     )
     assert dispatcher.subject_conversation("repo:pr:8") is None
+
+
+def test_subject_selected_profile_requires_matching_saved_conversation(monkeypatch):
+    conversation_id = "22222222-2222-4222-8222-222222222222"
+    state = {
+        _state_key("repo:pr:7"): {
+            "conversation_id": conversation_id,
+            "selected_llm_profile_ref": "one-off-review",
+        }
+    }
+    _fake_kv(monkeypatch, state)
+    dispatcher = _dispatcher(monkeypatch)
+
+    assert dispatcher.subject_selected_llm_profile_ref(
+        "repo:pr:7", conversation_id
+    ) == "one-off-review"
+    with pytest.raises(RuntimeError, match="Cannot verify the initial LLM profile"):
+        dispatcher.subject_selected_llm_profile_ref("repo:pr:7", "other-conversation")
 
 
 @pytest.mark.parametrize("status", [404, 500])

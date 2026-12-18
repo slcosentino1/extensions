@@ -895,6 +895,16 @@ def test_concurrent_collector_uses_the_first_recorded_snapshot(shipped, monkeypa
     assert review["body"].endswith("LLM profile: `review-sonnet` · Model: `anthropic/claude-sonnet-4-5`")
 
 
+class _DispatcherTestDouble:
+    """Default launch-selection API for provenance-focused dispatcher doubles."""
+
+    def subject_selected_llm_profile_ref(self, _subject, conversation_id):
+        # These tests exercise conversation metadata and KV recovery. They do
+        # not model an initial per-subject profile selection.
+        assert conversation_id == CONV_A
+        return None
+
+
 def test_metadata_error_replaces_an_untrusted_footer_without_blocking_verdict(
     shipped, monkeypatch
 ):
@@ -902,11 +912,11 @@ def test_metadata_error_replaces_an_untrusted_footer_without_blocking_verdict(
     review = repository.publish(f"{DISCLOSURE}\n<!-- openhands-review-run: {CONV_A} -->\n\n"
         "Looks correct.\n\n✅ APPROVED\n\nLLM profile: `invented` · Model: `invented`")
 
-    class Unavailable:
+    class Unavailable(_DispatcherTestDouble):
         def subject_conversation(self, subject):
             return CONV_A
 
-        def llm_provenance(self, conversation_id):
+        def llm_provenance(self, conversation_id, selected_llm_profile_ref=None):
             raise RuntimeError("agent server unavailable")
 
     run = _pr_reviewer(shipped, Unavailable(), repository)
@@ -929,11 +939,11 @@ def test_one_failed_annotation_does_not_leave_later_owned_footer_untrusted(
         "LLM profile: `invented-profile` · Model: `invented-model`"
     )
 
-    class Dispatcher:
+    class Dispatcher(_DispatcherTestDouble):
         def subject_conversation(self, _subject):
             return CONV_A
 
-        def llm_provenance(self, _conversation_id):
+        def llm_provenance(self, _conversation_id, selected_llm_profile_ref=None):
             if failure == "metadata":
                 raise RuntimeError("metadata API unavailable")
             return "actual-profile", "actual-model"
@@ -970,11 +980,11 @@ def test_lost_kv_receipt_uses_committed_snapshot_after_a_concurrent_stamp(
     marker = f"<!-- openhands-review-run: {CONV_A} -->"
     review = repository.publish(f"{marker}\n\nAssessment.\n\n✅ APPROVED{footer}")
 
-    class Dispatcher:
+    class Dispatcher(_DispatcherTestDouble):
         def subject_conversation(self, _subject):
             return CONV_A
 
-        def llm_provenance(self, _conversation_id):
+        def llm_provenance(self, _conversation_id, selected_llm_profile_ref=None):
             return "actual-profile", "actual-model"
 
     run = _pr_reviewer(shipped, Dispatcher(), repository)
@@ -1010,13 +1020,13 @@ def test_failed_lookup_recovers_a_concurrent_collectors_saved_attribution(
     def other_collector():
         run._annotate_llm_provenance(repository.pr, repository.gh_pages("/pulls/2/reviews"))
 
-    class Dispatcher:
+    class Dispatcher(_DispatcherTestDouble):
         first = True
 
         def subject_conversation(self, _subject):
             return CONV_A
 
-        def llm_provenance(self, _conversation_id):
+        def llm_provenance(self, _conversation_id, selected_llm_profile_ref=None):
             if self.first and failure != "kv_read_error":
                 self.first = False
                 # B records/stamps while A's metadata request is pending.
@@ -1061,13 +1071,13 @@ def test_atomic_unknown_fallback_adopts_a_later_collectors_tuple(
         "LLM profile: `invented` · Model: `invented`"
     )
 
-    class Dispatcher:
+    class Dispatcher(_DispatcherTestDouble):
         available = False
 
         def subject_conversation(self, _subject):
             return CONV_A
 
-        def llm_provenance(self, _conversation_id):
+        def llm_provenance(self, _conversation_id, selected_llm_profile_ref=None):
             if self.available:
                 return "actual-profile", "actual-model"
             if failure == "error":
@@ -1110,13 +1120,13 @@ def test_unknown_winning_tuple_is_retained_after_metadata_recovers(shipped):
         "LLM profile: `invented` · Model: `invented`"
     )
 
-    class Dispatcher:
+    class Dispatcher(_DispatcherTestDouble):
         available = False
 
         def subject_conversation(self, _subject):
             return CONV_A
 
-        def llm_provenance(self, _conversation_id):
+        def llm_provenance(self, _conversation_id, selected_llm_profile_ref=None):
             return ("actual-profile", "actual-model") if self.available else None
 
     dispatcher = Dispatcher()
@@ -1143,11 +1153,11 @@ def test_unavailable_kv_skips_uncoordinated_footer_edit_and_completes(
     )
     original_body = review["body"]
 
-    class Dispatcher:
+    class Dispatcher(_DispatcherTestDouble):
         def subject_conversation(self, _subject):
             return CONV_A
 
-        def llm_provenance(self, _conversation_id):
+        def llm_provenance(self, _conversation_id, selected_llm_profile_ref=None):
             return None
 
     client = sys.modules["agent_conversation"]
@@ -1176,13 +1186,13 @@ def test_uncertain_fallback_write_uses_a_concurrent_metadata_winner(shipped, mon
         "LLM profile: `invented` · Model: `invented`"
     )
 
-    class Dispatcher:
+    class Dispatcher(_DispatcherTestDouble):
         available = False
 
         def subject_conversation(self, _subject):
             return CONV_A
 
-        def llm_provenance(self, _conversation_id):
+        def llm_provenance(self, _conversation_id, selected_llm_profile_ref=None):
             return ("actual-profile", "actual-model") if self.available else None
 
     dispatcher = Dispatcher()
@@ -1213,11 +1223,11 @@ def test_a_provenance_failure_never_blocks_the_verdict_or_handoff(
         "Looks correct.\n\n✅ APPROVED"
     )
 
-    class Unavailable:
+    class Unavailable(_DispatcherTestDouble):
         def subject_conversation(self, subject):
             return CONV_A
 
-        def llm_provenance(self, conversation_id):
+        def llm_provenance(self, conversation_id, selected_llm_profile_ref=None):
             raise RuntimeError("agent server unavailable")
 
     run = _pr_reviewer(shipped, Unavailable(), repository)

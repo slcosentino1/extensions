@@ -159,6 +159,17 @@ class StructuredReviews:
             if current == work or not start:
                 return {**result, "disposition": "deduplicated"}
         elif status in {"starting", "active"}:
+            requested_profile = getattr(
+                run.dispatcher, "_selected_llm_profile_ref", None
+            )
+            if (
+                "selected_llm_profile_ref" not in record
+                and requested_profile is not None
+            ) or record.get("selected_llm_profile_ref") != requested_profile:
+                raise RuntimeError(
+                    "The configured initial LLM profile differs from the active structured review; "
+                    "refusing to resume it"
+                )
             execution, raw = run.dispatcher.review_snapshot(cid)
             if execution != "finished":
                 # Missing/errored/unknown creation is quarantined, not restarted.
@@ -183,7 +194,13 @@ class StructuredReviews:
             # Agent text cannot provide attribution, even when metadata is gone.
             payload["body"] = _without_llm_provenance(payload["body"])
             try:
-                provenance = run.dispatcher.llm_provenance(cid)
+                selected_profile = record.get("selected_llm_profile_ref")
+                if selected_profile is None:
+                    provenance = run.dispatcher.llm_provenance(cid)
+                else:
+                    provenance = run.dispatcher.llm_provenance(
+                        cid, selected_llm_profile_ref=selected_profile
+                    )
                 if provenance is not None:
                     payload["body"] = _with_llm_provenance(payload["body"], *provenance)
             except Exception as exc:  # noqa: BLE001 - display never blocks publication
@@ -208,9 +225,22 @@ class StructuredReviews:
             return {**result, "disposition": "deduplicated"}
         prompt = structured_prompt(run, pr, generation)
         cid = str(uuid5(NAMESPACE_URL, "structured-review:" + work))
+        selected_profile = getattr(
+            run.dispatcher, "_selected_llm_profile_ref", None
+        )
         lease.save(work=work, head=head, generation=generation, status="starting", conversation_id=cid,
-                   marker=None, receipt=None, payload=None, explicit=explicit, label=label, trigger=trigger, completion="pending")
-        run.dispatcher.start_review_work(cid, subject, prompt)
+                   marker=None, receipt=None, payload=None, explicit=explicit, label=label, trigger=trigger,
+                   completion="pending",
+                   selected_llm_profile_ref=selected_profile)
+        if selected_profile is None:
+            run.dispatcher.start_review_work(cid, subject, prompt)
+        else:
+            run.dispatcher.start_review_work(
+                cid,
+                subject,
+                prompt,
+                selected_llm_profile_ref=selected_profile,
+            )
         lease.save(status="active")
         return {"disposition": "created", "conversation_id": cid}
 

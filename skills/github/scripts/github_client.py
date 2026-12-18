@@ -418,6 +418,10 @@ def run_repositories(automation_type, conversation=None, dispatcher=None):
     parser.add_argument("--github-token-secret")
     args = parser.parse_args()
     config = json.loads(Path("config.json").read_text())
+    if dispatcher is not None:
+        dispatcher.configure_selected_llm_profile_ref(
+            config.get("selected_llm_profile_ref")
+        )
     token_name = args.github_token_secret or config.get(
         "github_token_secret",
         getattr(automation_type, "default_github_token_secret", "GITHUB_PERSONAL_ACCESS_TOKEN"),
