@@ -575,8 +575,21 @@ class PullRequestReviewer(GitHubRepository):
         if trusted:
             checks = (
                 "- Inspect the current GitHub Actions results for the exact head and run "
-                "the repository's appropriate focused tests in the workspace. Do not "
-                "modify tracked files.\n"
+                "the repository's appropriate focused tests in the workspace when the "
+                "pull request changes executable code, tests, dependencies, build, or "
+                "runtime configuration. Do not modify tracked files.\n"
+                "- Before installing dependencies, building, or running tests, inspect "
+                "the pull request's changed file list. If every changed file is "
+                "documentation or non-executable text (for example `*.md`, `docs/**`, "
+                "`LICENSE`, or plain text), skip dependency installation, build, and "
+                "test commands entirely: verify the documentation's claims against the "
+                "checked-out source and existing behavior instead. A change touching "
+                "code, tests, workflows, dependencies, or runtime configuration is not "
+                "documentation-only.\n"
+                "- Do not reinstall dependencies or rerun the same full test suite "
+                "multiple times in one conversation unless files that affect it changed "
+                "after the previous run. On a re-review, run only focused checks "
+                "relevant to the new changes.\n"
             )
         else:
             checks = (

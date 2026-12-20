@@ -131,6 +131,7 @@ def test_labeled_fork_head_gets_a_review_that_runs_nothing(tmp_path, monkeypatch
     assert "Read the guidance from the base branch `main`" in prompt
     assert "Do not run, build, install, or test" in prompt
     assert "run the repository's appropriate focused tests" not in prompt
+    assert "skip dependency installation, build, and test commands" not in prompt
     # The live-evidence gate must not send the agent back to running the head.
     assert "requirement of the real command and its observed output" not in prompt
     assert "Never produce evidence by running the head yourself" in prompt
@@ -147,6 +148,17 @@ def test_labeled_trusted_head_keeps_its_tests(tmp_path, monkeypatch):
     assert "requirement of the real command and its observed output" in prompt
     assert "Use `event: APPROVE` when there are no material findings" in prompt
     assert "`git init repo`" in prompt
+
+
+def test_trusted_reviewer_prompt_skips_tests_for_documentation_only_changes(
+    tmp_path, monkeypatch
+):
+    prompt = _labeled_prompt(tmp_path, monkeypatch, "owner/repo")
+
+    assert "If every changed file is documentation" in prompt
+    assert "skip dependency installation, build, and test commands" in prompt
+    assert "Do not reinstall dependencies or rerun the same full test suite" in prompt
+    assert "A change touching code, tests, workflows, dependencies, or runtime configuration is not documentation-only" in prompt
 
 
 def test_structured_prompt_for_an_untrusted_head_runs_nothing():

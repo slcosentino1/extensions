@@ -13,6 +13,11 @@ This skill is activated by:
 
 - Starts reviews from the configured label event; deployments may also enable
   reviewer-request events
+- Skips dependency installation, builds, and test commands for documentation-only
+  pull requests, verifying documentation claims against the checked-out source
+  instead; trusted code-changing reviews still run focused tests and avoid
+  reinstalling dependencies or rerunning unchanged full suites within one
+  conversation
 - Gates each scheduled review on the current head's GitHub-required checks
   before starting an agent, read through the `isRequired` signal, so an optional
   workflow that fails cannot block a mergeable head: a completed `failure`,
