@@ -161,6 +161,155 @@ def test_trusted_reviewer_prompt_skips_tests_for_documentation_only_changes(
     assert "A change touching code, tests, workflows, dependencies, or runtime configuration is not documentation-only" in prompt
 
 
+def test_review_tier_is_classified_from_prefetched_changed_files(
+    tmp_path, monkeypatch
+):
+    _module, run = _reviewer(tmp_path, monkeypatch)
+
+    def files(*specs):
+        return [
+            {
+                "filename": name,
+                "status": "modified",
+                "additions": additions,
+                "deletions": deletions,
+                "patch": "",
+            }
+            for name, additions, deletions in specs
+        ]
+
+    assert run._review_tier({}, files(("README.md", 10, 0))) == "docs"
+    assert run._review_tier({}, files(("docs/guide.md", 5, 0), ("docs/a.png", 0, 0))) == "docs"
+    assert run._review_tier({}, files(("src/app.ts", 20, 5))) == "small"
+    assert (
+        run._review_tier(
+            {},
+            files(("src/app.ts", 20, 5), ("README.md", 5, 0), ("src/other.ts", 10, 0)),
+        )
+        == "small"
+    )
+    assert run._review_tier({}, files(("package-lock.json", 2, 1))) == "deep"
+    assert run._review_tier({}, files(("src/auth/session.ts", 2, 0))) == "deep"
+    assert (
+        run._review_tier({}, files(*[(f"src/f{i}.ts", 50, 0) for i in range(20)]))
+        == "deep"
+    )
+    assert run._review_tier({}, []) == "standard"
+    run.config = {"review_tier": "docs"}
+    assert run._review_tier({}, files(("src/app.ts", 1, 0))) == "docs"
+
+
+def test_prefetched_context_and_docs_tier_reach_trusted_prompt(
+    tmp_path, monkeypatch
+):
+    _module, run = _reviewer(tmp_path, monkeypatch)
+    pr = {"number": 2, "head": {"sha": "head-2"}, "labels": []}
+    run.gh_pages = lambda path: (
+        [
+            {
+                "filename": "README.md",
+                "status": "modified",
+                "additions": 10,
+                "deletions": 0,
+                "patch": "+New docs line",
+            }
+        ]
+        if "/files" in path
+        else []
+    )
+
+    prompt = run._prompt(pr, {})
+
+    assert "Changed files (1)" in prompt
+    assert "- modified `README.md` (+10/-0)" in prompt
+    assert "Patch excerpt `README.md`" in prompt
+    assert "+New docs line" in prompt
+    assert "deterministic review tier `docs`" in prompt
+    assert "documentation-only according to the pre-fetched changed-file list" in prompt
+    assert "run the repository's appropriate focused tests" not in prompt
+    assert prompt.index("Pre-fetched PR context") < prompt.index("Acceptance reporting")
+
+
+def test_repository_registry_accepts_review_tier_override(tmp_path, monkeypatch):
+    module, _run = _reviewer(tmp_path, monkeypatch)
+
+    configured = module.PullRequestReviewer.repository_configurations(
+        {
+            "github_token_secret": "GITHUB_REVIEWER_TOKEN",
+            "repositories": [
+                {
+                    "id": "example",
+                    "repository": "owner/repo",
+                    "enabled": True,
+                    "labels": {"pull_request": "openhands-review"},
+                    "reviewer_login": "all-hands-bot",
+                    "review": {
+                        "review_tone": "concise",
+                        "review_tier": "deep",
+                    },
+                }
+            ],
+        }
+    )
+    assert configured == [
+        (
+            "owner/repo",
+            {
+                "trigger_label": "openhands-review",
+                "trigger_reviewer": "all-hands-bot",
+                "expected_reviewer_login": "all-hands-bot",
+                "require_explicit_github_token": True,
+                "review_tone": "concise",
+                "review_tier": "deep",
+            },
+        )
+    ]
+    with pytest.raises(ValueError, match="review_tier"):
+        module.PullRequestReviewer.repository_configurations(
+            {
+                "repositories": [
+                    {
+                        "id": "example",
+                        "repository": "owner/repo",
+                        "enabled": True,
+                        "labels": {"pull_request": "openhands-review"},
+                        "reviewer_login": "all-hands-bot",
+                        "review": {"review_tier": "unknown"},
+                    }
+                ]
+            }
+        )
+    with pytest.raises(ValueError, match="prefetch_review_context"):
+        module.PullRequestReviewer.repository_configurations(
+            {
+                "prefetch_review_context": "yes",
+                "repositories": [
+                    {
+                        "id": "example",
+                        "repository": "owner/repo",
+                        "enabled": True,
+                        "labels": {"pull_request": "openhands-review"},
+                        "reviewer_login": "all-hands-bot",
+                    }
+                ],
+            }
+        )
+
+
+def test_prefetch_failure_falls_back_to_standard_without_blocking(
+    tmp_path, monkeypatch
+):
+    _module, run = _reviewer(tmp_path, monkeypatch)
+    pr = {"number": 2, "head": {"sha": "head-2"}, "labels": []}
+    run.gh_pages = Mock(side_effect=HTTPError("url", 500, "boom", {}, None))
+
+    prompt = run._prompt(pr, {})
+
+    assert "Pre-fetched PR context" not in prompt
+    assert "run the repository's appropriate focused tests" in prompt
+    assert "Review tier `standard`" in prompt
+
+
 def test_structured_prompt_for_an_untrusted_head_runs_nothing():
     run = SimpleNamespace(
         repository="Owner/Repo",

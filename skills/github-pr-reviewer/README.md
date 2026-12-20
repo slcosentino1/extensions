@@ -18,6 +18,12 @@ This skill is activated by:
   instead; trusted code-changing reviews still run focused tests and avoid
   reinstalling dependencies or rerunning unchanged full suites within one
   conversation
+- Pre-fetches the changed-file summary and capped patch excerpts into the
+  prompt (and classifies a deterministic review tier: `docs`, `small`,
+  `standard`, or `deep`, overridable via `review_tier` or per-repository
+  `review.review_tier`) so the agent starts from a scoped snapshot and refreshes
+  mutable GitHub state once before publishing. `prefetch_review_context: false`
+  disables the snapshot fetch for deployments that prefer agent-side discovery.
 - Gates each scheduled review on the current head's GitHub-required checks
   before starting an agent, read through the `isRequired` signal, so an optional
   workflow that fails cannot block a mergeable head: a completed `failure`,

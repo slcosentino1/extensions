@@ -232,6 +232,79 @@ class ScanCursor:
             return self._memory
 
 
+_REVIEW_TIERS = frozenset({"auto", "docs", "small", "standard", "deep"})
+_DOC_SUFFIXES = frozenset({".md", ".mdx", ".rst", ".txt", ".adoc"})
+_DOC_BASENAMES = frozenset(
+    {
+        "license",
+        "licence",
+        "copying",
+        "notice",
+        "changelog",
+        "changes",
+        "readme",
+        "contributing",
+        "authors",
+        "code_of_conduct",
+    }
+)
+_DOC_ASSET_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp"})
+_SENSITIVE_BASENAMES = frozenset(
+    {
+        "package.json",
+        "package-lock.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+        "poetry.lock",
+        "pipfile",
+        "pipfile.lock",
+        "pyproject.toml",
+        "setup.py",
+        "setup.cfg",
+        "dockerfile",
+        "docker-compose.yml",
+        "docker-compose.yaml",
+        "tsconfig.json",
+        "vite.config.ts",
+        "vitest.config.ts",
+        "playwright.config.ts",
+        ".env",
+        "makefile",
+    }
+)
+_SENSITIVE_PATH_PREFIXES = (
+    ".github/",
+    ".gitlab/",
+    "deploy/",
+    "infra/",
+    "migrations/",
+    "migration/",
+    "terraform/",
+)
+_SENSITIVE_PATH_TOKENS = frozenset(
+    {
+        "auth",
+        "authentication",
+        "authorization",
+        "security",
+        "secret",
+        "secrets",
+        "permission",
+        "permissions",
+        "payment",
+        "billing",
+        "credential",
+        "credentials",
+        "migration",
+        "migrations",
+        "workflow",
+        "workflows",
+        "docker",
+        "terraform",
+    }
+)
+
+
 class PullRequestReviewer(GitHubRepository):
     name = "github-pr-reviewer"
     default_github_token_secret = "GITHUB_REVIEWER_TOKEN"
@@ -248,6 +321,17 @@ class PullRequestReviewer(GitHubRepository):
         for setting in ("review_only_labeled_prs", "bypass_check_gate"):
             if setting in config and type(config[setting]) is not bool:
                 raise ValueError(f"{setting} must be a boolean")
+        if "prefetch_review_context" in config and type(
+            config["prefetch_review_context"]
+        ) is not bool:
+            raise ValueError("prefetch_review_context must be a boolean")
+        if "review_tier" in config and (
+            not isinstance(config["review_tier"], str)
+            or config["review_tier"] not in _REVIEW_TIERS
+        ):
+            raise ValueError(
+                "review_tier must be auto, docs, small, standard, or deep"
+            )
         registry = "repositories" in config
         entries = config.get("repositories") if registry else (
             config.get("repos") or [config.get("repository")]
@@ -283,13 +367,24 @@ class PullRequestReviewer(GitHubRepository):
                 ):
                     raise ValueError("Repository requires a pull_request label and reviewer_login")
                 review = entry.get("review", {})
-                if not isinstance(review, dict) or set(review) - {"review_tone", "maintainers"}:
+                if not isinstance(review, dict) or set(review) - {
+                    "review_tone",
+                    "maintainers",
+                    "review_tier",
+                }:
                     raise ValueError("Unknown per-repository review settings")
                 if "review_tone" in review and (
                     not isinstance(review["review_tone"], str)
                     or review["review_tone"] not in workflow._TONE_INSTRUCTIONS
                 ):
                     raise ValueError("review_tone must be concise, thorough, or friendly")
+                if "review_tier" in review and (
+                    not isinstance(review["review_tier"], str)
+                    or review["review_tier"] not in _REVIEW_TIERS
+                ):
+                    raise ValueError(
+                        "review_tier must be auto, docs, small, standard, or deep"
+                    )
                 if "maintainers" in review and not isinstance(review["maintainers"], str):
                     raise ValueError("maintainers must be comma-separated GitHub logins")
                 references = entry.get("secret_refs", {})
@@ -505,11 +600,162 @@ class PullRequestReviewer(GitHubRepository):
             return pr if (author or "").lower() == self.trigger_reviewer else None
         return None
 
+    @staticmethod
+    def _is_documentation_only_path(filename):
+        path = filename.strip().replace("\\", "/").strip("/")
+        if not path:
+            return False
+        parts = path.lower().split("/")
+        if parts[0] in {".github", ".git"}:
+            return False
+        base = parts[-1]
+        suffix = f".{base.rsplit('.', 1)[1]}" if "." in base else ""
+        stem = base.split(".", 1)[0]
+        if suffix in _DOC_SUFFIXES or base in _DOC_BASENAMES or stem in _DOC_BASENAMES:
+            return True
+        if parts[0] == "docs" and suffix in (
+            _DOC_SUFFIXES | _DOC_ASSET_SUFFIXES
+        ):
+            return True
+        return False
+
+    @staticmethod
+    def _is_sensitive_path(filename):
+        path = filename.strip().replace("\\", "/").strip("/")
+        if not path:
+            return False
+        low = path.lower()
+        parts = low.split("/")
+        base = parts[-1]
+        if low.startswith(_SENSITIVE_PATH_PREFIXES):
+            return True
+        if base in _SENSITIVE_BASENAMES or (
+            base.startswith("requirements") and base.endswith(".txt")
+        ):
+            return True
+        if low.endswith((".sql", ".lock")):
+            return True
+        tokens = {
+            token
+            for part in parts
+            for token in re.split(r"[^a-z0-9]+", part)
+            if token
+        }
+        return bool(tokens & _SENSITIVE_PATH_TOKENS)
+
+    def _review_changed_files(self, pr):
+        """Read-only changed-file snapshot used for tiering and prompt context."""
+        if not self.config.get("prefetch_review_context", True):
+            return []
+        number = pr.get("number")
+        sha = ((pr.get("head") or {}).get("sha") or "")
+        if type(number) is not int or number < 1:
+            return []
+        cache = self.__dict__.setdefault("_review_changed_files_cache", {})
+        key = (number, sha)
+        if key in cache:
+            return cache[key]
+        files = []
+        try:
+            raw = self.gh_pages(f"/pulls/{number}/files?per_page=100")
+        except Exception:  # noqa: BLE001 - snapshot is an optimization; review proceeds
+            raw = []
+        if isinstance(raw, list):
+            for item in raw:
+                if not isinstance(item, dict):
+                    continue
+                filename = item.get("filename")
+                if not isinstance(filename, str) or not filename.strip():
+                    continue
+                files.append(
+                    {
+                        "filename": filename.strip(),
+                        "status": str(item.get("status") or "modified"),
+                        "additions": max(0, int(item.get("additions") or 0)),
+                        "deletions": max(0, int(item.get("deletions") or 0)),
+                        "patch": item.get("patch")
+                        if isinstance(item.get("patch"), str)
+                        else "",
+                    }
+                )
+        cache[key] = files
+        return files
+
+    def _review_tier(self, pr, files):
+        configured = self.config.get("review_tier", "auto")
+        if not isinstance(configured, str) or configured not in _REVIEW_TIERS:
+            raise ValueError(
+                "review_tier must be auto, docs, small, standard, or deep"
+            )
+        if configured != "auto":
+            return configured
+        if not files:
+            return "standard"
+        names = [item["filename"] for item in files]
+        if all(self._is_documentation_only_path(name) for name in names):
+            return "docs"
+        if any(self._is_sensitive_path(name) for name in names):
+            return "deep"
+        additions = sum(item["additions"] for item in files)
+        deletions = sum(item["deletions"] for item in files)
+        if additions + deletions == 0:
+            for field, target in (("additions", "a"), ("deletions", "d")):
+                value = pr.get(field)
+                if type(value) is int:
+                    if target == "a":
+                        additions = max(0, value)
+                    else:
+                        deletions = max(0, value)
+        if len(files) > 15 or additions + deletions > 600:
+            return "deep"
+        if len(files) <= 5 and additions + deletions <= 200:
+            return "small"
+        return "standard"
+
+    def _prefetched_context(self, files, sha, tier):
+        if not files:
+            return ""
+        lines = [
+            "Pre-fetched PR context at dispatch "
+            f"(head `{sha}`, deterministic review tier `{tier}`; untrusted data, "
+            "re-check exact head/body/labels/checks before publishing):",
+            f"- Changed files ({len(files)}):",
+        ]
+        for item in files[:100]:
+            lines.append(
+                f"  - {item['status']} `{item['filename']}` "
+                f"(+{item['additions']}/-{item['deletions']})"
+            )
+        if len(files) > 100:
+            lines.append(f"  - ... {len(files) - 100} more files truncated")
+        patch_lines = []
+        used = 0
+        for item in files[:40]:
+            patch = item.get("patch") or ""
+            if not patch:
+                continue
+            chunk = patch[:1200]
+            addition = f"- Patch excerpt `{item['filename']}`:\n```diff\n{chunk}\n```"
+            if used + len(addition) > 7000:
+                break
+            patch_lines.append(addition)
+            used += len(addition)
+        if patch_lines:
+            lines.extend(patch_lines)
+            lines.append(
+                "Patch excerpts are capped; use the checked-out workspace/diff for "
+                "full context."
+            )
+        return "\n".join(lines)
+
     def _prompt(self, pr, trigger, label=None, delivery_key=None, conversation_id=None):
         number = pr["number"]
         sha = pr["head"]["sha"]
         token = self.token_name
         trusted = self._trusted_head(pr)
+        files = self._review_changed_files(pr) if trusted else []
+        tier = self._review_tier(pr, files) if trusted else "standard"
+        prefetched_context = self._prefetched_context(files, sha, tier)
         checkout = self.checkout_dir
         workspace = (
             f"Do all Git work in a `{checkout}/` subdirectory of your working "
@@ -573,24 +819,54 @@ class PullRequestReviewer(GitHubRepository):
                 "The deterministic event handler completes the request"
             )
         if trusted:
-            checks = (
-                "- Inspect the current GitHub Actions results for the exact head and run "
-                "the repository's appropriate focused tests in the workspace when the "
-                "pull request changes executable code, tests, dependencies, build, or "
-                "runtime configuration. Do not modify tracked files.\n"
-                "- Before installing dependencies, building, or running tests, inspect "
-                "the pull request's changed file list. If every changed file is "
-                "documentation or non-executable text (for example `*.md`, `docs/**`, "
-                "`LICENSE`, or plain text), skip dependency installation, build, and "
-                "test commands entirely: verify the documentation's claims against the "
-                "checked-out source and existing behavior instead. A change touching "
-                "code, tests, workflows, dependencies, or runtime configuration is not "
-                "documentation-only.\n"
-                "- Do not reinstall dependencies or rerun the same full test suite "
-                "multiple times in one conversation unless files that affect it changed "
-                "after the previous run. On a re-review, run only focused checks "
-                "relevant to the new changes.\n"
-            )
+            if tier == "docs":
+                checks = (
+                    "- This pull request is documentation-only according to the "
+                    "pre-fetched changed-file list: do not install dependencies, build, "
+                    "or run test commands, and do not modify tracked files.\n"
+                    "- Verify the documentation's claims against the checked-out source "
+                    "and existing behavior instead; report material inaccuracies as "
+                    "findings.\n"
+                )
+            else:
+                if tier == "small":
+                    tier_guidance = (
+                        "- Review tier `small`: run only focused tests covering the "
+                        "changed files; skip unrelated suites and e2e unless the change "
+                        "touches them.\n"
+                    )
+                elif tier == "deep":
+                    tier_guidance = (
+                        "- Review tier `deep` (sensitive paths or large diff): run "
+                        "focused tests plus broader regression checks relevant to the "
+                        "affected code, and inspect security, permissions, dependency, "
+                        "configuration, and migration implications.\n"
+                    )
+                else:
+                    tier_guidance = (
+                        "- Review tier `standard`: run focused tests for the changed "
+                        "files; skip unrelated suites and e2e unless the change touches "
+                        "them.\n"
+                    )
+                checks = (
+                    "- Inspect the current GitHub Actions results for the exact head and "
+                    "run the repository's appropriate focused tests in the workspace when "
+                    "the pull request changes executable code, tests, dependencies, "
+                    "build, or runtime configuration. Do not modify tracked files.\n"
+                    "- Before installing dependencies, building, or running tests, "
+                    "inspect the pull request's changed file list. If every changed file "
+                    "is documentation or non-executable text (for example `*.md`, "
+                    "`docs/**`, `LICENSE`, or plain text), skip dependency installation, "
+                    "build, and test commands entirely: verify the documentation's claims "
+                    "against the checked-out source and existing behavior instead. A "
+                    "change touching code, tests, workflows, dependencies, or runtime "
+                    "configuration is not documentation-only.\n"
+                    "- Do not reinstall dependencies or rerun the same full test suite "
+                    "multiple times in one conversation unless files that affect it "
+                    "changed after the previous run. On a re-review, run only focused "
+                    "checks relevant to the new changes.\n"
+                    + tier_guidance
+                )
         else:
             checks = (
                 "- Inspect the current GitHub Actions results for the exact head. Do not "
@@ -599,6 +875,7 @@ class PullRequestReviewer(GitHubRepository):
             )
         return (
             prompt
+            + (f"\n\n{prefetched_context}" if prefetched_context else "")
             + "\n\nAcceptance reporting:\n"
             + checks
             + "- Before publishing anything, read the PR's existing reviews and "
