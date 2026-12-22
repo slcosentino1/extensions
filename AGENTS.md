@@ -243,3 +243,8 @@ or `uv run`; this repository does not commit a lockfile to reject old parsers.
 The named exemptions cover the released SDK, tools, workspace, and agent-server
 packages used by the documented import checks; their third-party dependencies
 still have the seven-day cutoff.
+
+## Reglas de eficiencia de contexto
+- Prohibido usar `cat` para leer archivos completos de documentación, logs o configs grandes (>150 líneas).
+- Para inspeccionar archivos usa siempre `rg -n`, `grep -n`, `sed -n 'inicio,finp'`, `head -n` o `tail -n`.
+- En salidas de `git` y `gh`, limita el tamaño (ej. `git diff --stat` primero, luego `git diff -- <archivo>`, y `git log -n 10 --oneline`).
