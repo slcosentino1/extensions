@@ -691,7 +691,7 @@ def _oh_request(agent_url: str, api_key: str, method: str, path: str, body: dict
 def _fetch_settings(agent_url: str, api_key: str) -> dict:
     req = urllib.request.Request(
         f"{agent_url}/api/settings",
-        headers={"X-Session-API-Key": api_key, "X-Expose-Secrets": "plaintext"},
+        headers={"X-Session-API-Key": api_key},
     )
     with urllib.request.urlopen(req) as r:
         return json.loads(r.read())
@@ -703,7 +703,7 @@ def _get_agent_dict(agent_url: str, api_key: str) -> dict:
     return {
         "kind": "Agent",
         "llm": llm,
-        "tools": [{"name": "terminal"}, {"name": "file_editor"}],
+        "tools": [{"name": "ReadOnlyFileEditorTool"}],
     }
 
 
@@ -716,6 +716,33 @@ def _get_mcp_config(agent_url: str, api_key: str) -> dict | None:
     except Exception as exc:
         print(f"Warning: could not fetch MCP config: {exc}")
     return None
+
+
+
+
+
+def _verify_reviewer_launch_contract(agent_url: str, api_key: str) -> None:
+    """Fail closed unless this Agent Server can enforce Reviewer launch allowlists."""
+    schema = _oh_request(agent_url, api_key, "GET", "/openapi.json")
+    try:
+        properties = schema["components"]["schemas"]["AgentLaunchAdditions"]["properties"]
+        required = {"allowed_tool_types", "allowed_skill_names"}
+        missing = required - properties.keys()
+        if missing:
+            raise RuntimeError(
+                "Agent Server cannot enforce Reviewer restrictions: "
+                + ", ".join(sorted(missing))
+            )
+        skill_schema = properties["allowed_skill_names"]
+        if skill_schema.get("minItems", 0) > 0:
+            raise RuntimeError(
+                "Agent Server cannot express an empty Skill allowlist; refusing "
+                "to launch an unrestricted Reviewer"
+            )
+    except (AttributeError, KeyError, TypeError) as exc:
+        raise RuntimeError(
+            "Agent Server does not expose a verifiable Reviewer launch contract"
+        ) from exc
 
 
 def _build_secrets_payload(
@@ -742,9 +769,17 @@ def create_conversation(
     conversation_id: str | None = None,
     github_token_secret: str = GITHUB_TOKEN_SECRET,
 ) -> str:
+    workspace_root = workspace_dir.resolve(strict=True)
+    if not workspace_root.is_dir():
+        raise ValueError("Reviewer workspace must be an existing directory")
+    _verify_reviewer_launch_contract(agent_url, api_key)
     payload: dict = {
-        "workspace": {"working_dir": str(workspace_dir)},
+        "workspace": {"working_dir": str(workspace_root)},
         "agent": agent or _get_agent_dict(agent_url, api_key),
+        "agent_launch_additions": {
+            "allowed_tool_types": ["FinishTool", "ReadOnlyFileEditorTool"],
+            "allowed_skill_names": [],
+        },
         "initial_message": {"content": [{"text": initial_message}]},
     }
     if conversation_id:
@@ -753,9 +788,6 @@ def create_conversation(
     secrets = _build_secrets_payload(agent_url, api_key, github_token_secret)
     if secrets:
         payload["secrets"] = secrets
-    mcp_config = _get_mcp_config(agent_url, api_key)
-    if mcp_config:
-        payload["mcp_config"] = mcp_config
     result = _oh_request(agent_url, api_key, "POST", "/api/conversations", payload)
     return result["id"]
 
