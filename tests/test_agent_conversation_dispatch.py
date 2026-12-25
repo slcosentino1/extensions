@@ -57,7 +57,7 @@ def _server_get(openapi, tools=("glob", "grep", "read_only_file_editor")):
             return openapi
         if path == "/api/tools/":
             return list(tools)
-        if path == "/api/server_info":
+        if path == "/server_info":
             return {"tools_version": "1.69.4"}
         if path.startswith("/api/conversations/"):
             raise HTTPError("url", 404, "Not Found", {}, None)
@@ -1285,7 +1285,7 @@ def _reviewer_server_get(openapi, *, tools=("read_only_file_editor",), version="
             return openapi
         if path == "/api/tools/":
             return list(tools)
-        if path == "/api/server_info":
+        if path == "/server_info":
             return {"tools_version": version}
         if path.startswith("/api/conversations/"):
             cid = path.rsplit("/", 1)[-1]
@@ -1514,7 +1514,7 @@ def test_restricted_review_work_fails_closed_on_unverifiable_existing(
             return _restricted_launch_openapi()
         if path == "/api/tools/":
             return ["read_only_file_editor"]
-        if path == "/api/server_info":
+        if path == "/server_info":
             return {"tools_version": "1.69.4"}
         raise RuntimeError("metadata unavailable")
 

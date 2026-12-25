@@ -14,8 +14,8 @@ SPEC.loader.exec_module(DOWNLOAD)
 
 def test_requirements_rewrite_uses_absolute_file_urls_and_hashes(tmp_path):
     wheels = {
-        "openhands_sdk-1.69.1-py3-none-any.whl": "a" * 64,
-        "openhands_tools-1.69.1-py3-none-any.whl": "b" * 64,
+        "openhands_sdk-1.69.4-py3-none-any.whl": "a" * 64,
+        "openhands_tools-1.69.4-py3-none-any.whl": "b" * 64,
     }
     DOWNLOAD.WHEELS = wheels
     local_wheels = {}

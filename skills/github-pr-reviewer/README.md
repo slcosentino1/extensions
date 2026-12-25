@@ -322,13 +322,16 @@ incomplete, errored, or unverifiable results never approve.
 Before launch, the worker verifies that Agent Server advertises the required
 launch additions, supports an empty Skill allowlist, has the
 `read_only_file_editor` tool registered, and reports `openhands-tools >=
-1.69.4`. This runtime dependency is not yet released; keep dependency pins
-explicit and do not deploy until the 1.69.4 SDK/Tools release is available and
-installed in the serving Agent Server. The worker also verifies the
-server-resolved agent after creation before allowing its first model turn, and
-never attaches to an existing conversation whose restricted tool and Skill
-configuration cannot be proven. An incompatible or legacy conversation is
-replaced with a fresh restricted conversation.
+1.69.4`. The bundle pins the released SDK and Tools 1.69.4 wheels
+(`openhands_sdk-1.69.4-py3-none-any.whl` SHA-256
+`ece6295eb7299d1552b09f893fbe6ba526a74fc708882d4270c6b490370d362f`;
+`openhands_tools-1.69.4-py3-none-any.whl` SHA-256
+`8332d0ee18b17da8269cba42b964c1b662c5b810dd0f03192919f4067422e3cf`), and the
+serving Agent Server must have the same or newer runtime installed. The worker
+also verifies the server-resolved agent after creation before allowing its
+first model turn, and never attaches to an existing conversation whose
+restricted tool and Skill configuration cannot be proven. An incompatible or
+legacy conversation is replaced with a fresh restricted conversation.
 
 The publisher appends the claimed conversation's profile/model metadata before
 saving its publication intent. Receipt recovery uses that saved body, so a later
@@ -351,7 +354,7 @@ and leaves publication and handoff available.
   conversation.
 - Verify Agent Server exposes execution status,
   `/api/conversations/{id}/agent_final_response` returning `response`,
-  `/api/tools/`, `/api/server_info`, and the required launch additions. Only
+  `/api/tools/`, `/server_info`, and the required launch additions. Only
   `finished` results are used; no workspace-file transport is supported.
 - Set `scan_window: true` for the VM's rotating discovery window of ten unrequested
   PRs. Explicit candidates bypass this window. Automatic maintainer handoff for

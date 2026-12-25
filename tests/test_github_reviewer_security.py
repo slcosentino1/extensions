@@ -423,16 +423,44 @@ def test_standalone_reviewer_prefers_server_resolved_profile_credentials(
 
 
 def test_bundle_version_is_bumped_and_release_dependency_is_documented():
+    sdk_hash = "ece6295eb7299d1552b09f893fbe6ba526a74fc708882d4270c6b490370d362f"
+    tools_hash = "8332d0ee18b17da8269cba42b964c1b662c5b810dd0f03192919f4067422e3cf"
     manifest = json.loads(
         (ROOT / "automations/catalog/github-pr-reviewer/manifest.json").read_text()
     )
     assert manifest["version"] == manifest["setup"]["bundle"]["version"]
     assert manifest["version"] != "1.13.4"
+    assert "restricted" in manifest["description"].lower()
+    assert "read-only" in manifest["exampleImplementation"].lower()
     readme = (ROOT / "skills/github-pr-reviewer/README.md").read_text()
     assert "1.69.4" in readme
+    assert "not yet released" not in readme
+    assert sdk_hash in readme and tools_hash in readme
+
+    issue_manifest = json.loads(
+        (ROOT / "automations/catalog/github-issue-to-pr/manifest.json").read_text()
+    )
+    assert issue_manifest["version"] == issue_manifest["setup"]["bundle"]["version"]
+
     for path in (
         "pyproject.toml",
-        "skills/github/scripts/automation-runtime/download_private_sdk_wheels.py",
         "skills/github/scripts/automation-runtime/pyproject.toml",
+        "skills/github/scripts/automation-runtime/requirements.txt",
+        "skills/github/scripts/automation-runtime/uv.lock",
     ):
-        assert "releases/download/v1.69.4" not in (ROOT / path).read_text()
+        text = (ROOT / path).read_text()
+        assert "releases/download/v1.69.4" in text
+        assert "1.69.4" in text
+        assert sdk_hash in text
+        assert tools_hash in text
+        assert "v1.69.0" not in text
+        assert "v1.69.1" not in text
+
+    downloader = (
+        ROOT / "skills/github/scripts/automation-runtime/download_private_sdk_wheels.py"
+    ).read_text()
+    assert 'VERSION = "1.69.4"' in downloader
+    assert "openhands_sdk-1.69.4-py3-none-any.whl" in downloader
+    assert "openhands_tools-1.69.4-py3-none-any.whl" in downloader
+    assert sdk_hash in downloader and tools_hash in downloader
+    assert "1.69.1" not in downloader

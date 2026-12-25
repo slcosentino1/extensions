@@ -650,7 +650,7 @@ class AgentConversationDispatcher:
         required = frozenset(REVIEWER_ALLOWED_TOOL_TYPES)
         self.verify_restricted_launch_support(required)
         try:
-            info = self._agent_server_get("/api/server_info")
+            info = self._agent_server_get("/server_info")
         except Exception as exc:  # noqa: BLE001
             raise RuntimeError(
                 "Cannot verify the Agent Server openhands-tools version for the "
