@@ -555,15 +555,29 @@ def _head_is_trusted(token: str, repo: str, pr: dict) -> bool:
     return permission.get("permission") in TRUSTED_AUTHOR_PERMISSIONS
 
 
-def _prepare_repository(token: str, repo: str, pr_number: int, head_sha: str) -> Path:
+def _prepare_repository(
+    token: str,
+    repo: str,
+    pr_number: int,
+    head_sha: str,
+    *,
+    destination: Path | None = None,
+) -> Path:
     """Materialise the pull request's head commit for the agent's workspace.
 
     The returned directory is the workspace; the reviewed tree is extracted
     into its ``REVIEW_CHECKOUT_DIR`` subdirectory. The commit is fetched as a
     tarball rather than cloned, so the tree has no history and no git remote
-    for the agent to push to.
+    for the agent to push to. A trusted worker may supply ``destination`` to
+    isolate one review conversation's prepared checkout.
     """
-    checkout = _checkout_path(repo, pr_number, head_sha)
+    if destination is not None:
+        base = Path(os.environ.get("WORKSPACE_BASE", "/workspace")).resolve()
+        checkout = Path(destination).resolve()
+        if not checkout.is_relative_to(base):
+            raise ValueError("Review workspace destination is outside WORKSPACE_BASE")
+    else:
+        checkout = _checkout_path(repo, pr_number, head_sha)
     if checkout.exists():
         shutil.rmtree(checkout)
     tree = checkout / REVIEW_CHECKOUT_DIR
@@ -703,7 +717,7 @@ def _get_agent_dict(agent_url: str, api_key: str) -> dict:
     return {
         "kind": "Agent",
         "llm": llm,
-        "tools": [{"name": "ReadOnlyFileEditorTool"}],
+        "tools": [{"name": "read_only_file_editor"}],
     }
 
 
@@ -739,25 +753,28 @@ def _verify_reviewer_launch_contract(agent_url: str, api_key: str) -> None:
                 "Agent Server cannot express an empty Skill allowlist; refusing "
                 "to launch an unrestricted Reviewer"
             )
+        tool_schema = properties["allowed_tool_types"]
+        if tool_schema.get("type") not in (None, "array"):
+            raise RuntimeError(
+                "Agent Server allowed_tool_types schema is not an array"
+            )
     except (AttributeError, KeyError, TypeError) as exc:
         raise RuntimeError(
             "Agent Server does not expose a verifiable Reviewer launch contract"
         ) from exc
+    registered = _oh_request(agent_url, api_key, "GET", "/api/tools/")
+    if not isinstance(registered, list) or "read_only_file_editor" not in registered:
+        raise RuntimeError(
+            "Agent Server is missing the required read_only_file_editor tool"
+        )
 
 
 def _build_secrets_payload(
     agent_url: str, api_key: str, github_token_secret: str
 ) -> dict:
-    """Forward only the configured Reviewer token to its delegated conversation."""
-    if not re.fullmatch(r"[A-Z_][A-Z0-9_]*", github_token_secret):
-        raise ValueError("Expected the environment variable containing the GitHub token")
-    lookup: dict = {
-        "kind": "LookupSecret",
-        "url": f"/api/settings/secrets/{github_token_secret}",
-    }
-    if api_key:
-        lookup["headers"] = {"X-Session-API-Key": api_key}
-    return {github_token_secret: lookup}
+    """Return no agent secrets: GitHub credentials stay in trusted worker code."""
+    del agent_url, api_key, github_token_secret
+    return {}
 
 
 def create_conversation(
@@ -775,19 +792,22 @@ def create_conversation(
     _verify_reviewer_launch_contract(agent_url, api_key)
     payload: dict = {
         "workspace": {"working_dir": str(workspace_root)},
-        "agent": agent or _get_agent_dict(agent_url, api_key),
         "agent_launch_additions": {
             "allowed_tool_types": ["FinishTool", "ReadOnlyFileEditorTool"],
             "allowed_skill_names": [],
         },
         "initial_message": {"content": [{"text": initial_message}]},
     }
+    profile_id = os.environ.get("AUTOMATION_AGENT_PROFILE_ID")
+    if agent is None and profile_id:
+        # Let the Agent Server resolve the profile's LLM credentials
+        # server-side instead of round-tripping secrets through the client.
+        payload["agent_profile_id"] = profile_id
+    else:
+        payload["agent"] = agent or _get_agent_dict(agent_url, api_key)
     if conversation_id:
         # Chosen by the caller so the prompt can name it before it exists.
         payload["conversation_id"] = conversation_id
-    secrets = _build_secrets_payload(agent_url, api_key, github_token_secret)
-    if secrets:
-        payload["secrets"] = secrets
     result = _oh_request(agent_url, api_key, "POST", "/api/conversations", payload)
     return result["id"]
 

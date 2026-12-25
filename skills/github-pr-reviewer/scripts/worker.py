@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 from functools import cached_property
 from urllib.error import HTTPError
 from urllib.parse import quote, urlsplit
@@ -441,11 +442,34 @@ class PullRequestReviewer(GitHubRepository):
 
     @cached_property
     def structured_reviews(self):
-        if not self.config.get("structured_publication", False):
-            return None
+        """The production Reviewer always uses worker-owned publication and restrictions."""
         from publication import StructuredReviews
 
         return StructuredReviews(self)
+
+    def prepare_review_workspace(self, pr, work):
+        """Fetch the exact PR head into an isolated workspace for the Reviewer.
+
+        The worker extracts the head tarball itself, rejects links/devices and
+        archive traversal, and hands the agent only this prepared checkout.
+        """
+        head = pr["head"]["sha"]
+        base = Path(os.environ.get("WORKSPACE_BASE", "/workspace")).resolve()
+        root = (base / "review-workspaces").resolve()
+        workspace = (root / str(work)[:32]).resolve()
+        if not workspace.is_relative_to(root):
+            raise ValueError("Prepared review workspace escapes its root")
+        checkout = workflow._prepare_repository(
+            self.token,
+            self.repository,
+            pr["number"],
+            head,
+            destination=workspace,
+        )
+        repo_tree = checkout / workflow.REVIEW_CHECKOUT_DIR
+        if not repo_tree.is_dir():
+            raise RuntimeError("Prepared review checkout is missing its repository tree")
+        return str(checkout)
 
     def _review_lifecycle_store(self):
         store = self.__dict__.get("_review_lifecycle")

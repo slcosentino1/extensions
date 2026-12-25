@@ -42,6 +42,13 @@ def _setup(tmp_path, monkeypatch, config):
     monkeypatch.setenv("GITHUB_REVIEWER_TOKEN", "test-token")
     monkeypatch.delenv("AUTOMATION_EVENT_PAYLOAD", raising=False)
     monkeypatch.setattr(sys, "argv", ["worker.py"])
+    # These tests exercise legacy delivery helpers directly; production always
+    # uses the restricted worker-published path.
+    monkeypatch.setattr(
+        module.PullRequestReviewer,
+        "structured_reviews",
+        property(lambda self: None),
+    )
     return module
 
 

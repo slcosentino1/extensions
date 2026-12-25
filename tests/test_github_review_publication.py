@@ -130,9 +130,11 @@ def runner(kv):
     pr = {"number": 3, "head": {"sha": "abc"}, "user": {"login": "human"}, "state": "open"}
     reviews, starts = [], []
     run = SimpleNamespace(repository="Owner/Repo", github_login="bot", token_name="WRITE_TOKEN",
-                          config={"review_profile_read_only": True, "review_read_token_secret": "READ_TOKEN"})
+                          config={})
+    run.prepare_review_workspace = lambda pr, work: "repo"
     run.dispatcher = SimpleNamespace(start_review_work=lambda *args, **kwargs: starts.append((args, kwargs)), review_snapshot=lambda cid: ("finished", artifact()),
-                                     llm_provenance=lambda cid: None)
+                                     llm_provenance=lambda cid: None,
+                                     verify_reviewer_runtime=lambda: None)
     def gh(method, path, body=None):
         if method == "GET":
             return pr
@@ -183,13 +185,12 @@ def test_structured_review_persists_and_rejects_changed_initial_llm(monkeypatch)
         github_login="bot",
         token_name="WRITE_TOKEN",
         checkout_dir="repo",
-        config={
-            "review_profile_read_only": True,
-            "review_read_token_secret": "READ_TOKEN",
-        },
+        config={},
+        prepare_review_workspace=lambda pr, work: "repo",
         dispatcher=SimpleNamespace(
             _selected_llm_profile_ref="fast",
             start_review_work=lambda *args, **kwargs: starts.append((args, kwargs)),
+            verify_reviewer_runtime=lambda: None,
         ),
     )
     run._trusted_head = lambda pr: True
@@ -197,7 +198,13 @@ def test_structured_review_persists_and_rejects_changed_initial_llm(monkeypatch)
 
     publisher = publication.StructuredReviews(run)
     assert publisher.advance(pr, start=True)["disposition"] == "created"
-    assert starts[0][1] == {"selected_llm_profile_ref": "fast"}
+    assert starts[0][1]["selected_llm_profile_ref"] == "fast"
+    assert starts[0][1]["allowed_tool_types"] == [
+        "FinishTool",
+        "ReadOnlyFileEditorTool",
+    ]
+    assert starts[0][1]["allowed_skill_names"] == []
+    assert starts[0][1]["conversation_secrets"] == {}
 
     run.dispatcher._selected_llm_profile_ref = "smart"
     with pytest.raises(RuntimeError, match="differs from the active structured review"):
@@ -467,10 +474,8 @@ def test_structured_publication_persists_the_claimed_conversation_provenance(
         github_login="bot",
         token_name="WRITE_TOKEN",
         checkout_dir="repo",
-        config={
-            "review_profile_read_only": True,
-            "review_read_token_secret": "READ_TOKEN",
-        },
+        config={},
+        prepare_review_workspace=lambda pr, work: "repo",
         dispatcher=SimpleNamespace(
             _selected_llm_profile_ref="one-off-review",
             start_review_work=lambda *args, **kwargs: starts.append((args, kwargs)),
@@ -478,6 +483,7 @@ def test_structured_publication_persists_the_claimed_conversation_provenance(
             llm_provenance=Mock(
                 return_value=("review-profile", "openai/review-model")
             ),
+            verify_reviewer_runtime=lambda: None,
         ),
         _trusted_head=lambda pr: True,
         _finish_completed_review=lambda *args: True,
