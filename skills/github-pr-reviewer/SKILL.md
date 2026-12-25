@@ -144,6 +144,31 @@ whose automation is later switched to a cron scan -- the scheduled run rewrites
 that managed comment in place, so the comment always names the retry that is
 actually deployed, and an unchanged body is left untouched.
 
+## Review tiers and verification
+
+The worker classifies each review with a deterministic tier from the changed
+files and diff size. `review_tier` accepts `auto`, `docs`, `small`, `standard`,
+or `deep`, either as a top-level setting or under a repository's `review`
+settings. `auto` selects `docs` when every changed path is documentation-only,
+`deep` for sensitive paths or diffs over 15 files/600 changed lines, `small`
+for non-sensitive diffs of at most 5 files/200 changed lines, and `standard`
+otherwise. Missing changed-file metadata defaults to `standard`; invalid
+overrides fail closed.
+
+For `docs`, the reviewer verifies documentation claims against the checked-out
+source and existing behavior, and skips dependency installation, builds, and
+test commands. Code-changing tiers use focused tests; `deep` adds broader
+relevant regression and security/configuration checks. Explicit acceptance
+criteria still apply in every tier, and a docs-only classification must fall
+back to focused verification if executable code, tests, dependencies, CI, or
+runtime configuration also changed. Do not reinstall dependencies or rerun
+unchanged suites during a re-review.
+
+The worker pre-fetches a changed-file summary and capped patch excerpts for the
+prompt by default. `prefetch_review_context: false` disables this snapshot for
+deployments that prefer agent-side discovery; the reviewer must still verify
+the exact current PR head and refresh mutable GitHub state before publishing.
+
 ## Untrusted heads
 
 A head is trusted when it is a branch of the reviewed repository and its author
