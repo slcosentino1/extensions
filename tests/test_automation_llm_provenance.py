@@ -53,7 +53,22 @@ def test_display_does_not_change_default_agent_configuration(
     monkeypatch.setenv("AUTOMATION_MODEL", "other-profile")
     payloads = []
 
-    def request(_url, _key, method, path, payload):
+    def request(_url, _key, method, path, payload=None):
+        if method == "GET" and path == "/openapi.json":
+            return {
+                "components": {
+                    "schemas": {
+                        "AgentLaunchAdditions": {
+                            "properties": {
+                                "allowed_tool_types": {"type": "array"},
+                                "allowed_skill_names": {"type": "array"},
+                            }
+                        }
+                    }
+                }
+            }
+        if method == "GET" and path == "/api/tools/":
+            return ["read_only_file_editor"]
         assert (method, path) == ("POST", "/api/conversations")
         payloads.append(payload)
         return {"id": "conversation"}
@@ -68,11 +83,17 @@ def test_display_does_not_change_default_agent_configuration(
         "http://agent", "session-key", "Review this", **kwargs
     )
 
+    expected_tools = (
+        [{"name": "read_only_file_editor"}]
+        if automation.__name__ == "github_pr_reviewer"
+        else [{"name": "terminal"}, {"name": "file_editor"}]
+    )
     assert payloads[0]["agent"] == {
         "kind": "Agent",
         "llm": settings["agent_settings"]["llm"],
-        "tools": [{"name": "terminal"}, {"name": "file_editor"}],
+        "tools": expected_tools,
     }
+    assert "secrets" not in payloads[0]
 
 
 def test_provenance_footer_replaces_incorrect_model(automation):
@@ -511,6 +532,7 @@ def _dispatcher(shipped, monkeypatch, server, automation_id):
 
 def _pr_reviewer(shipped, dispatcher, github):
     run = object.__new__(shipped.module.PullRequestReviewer)
+    run.__dict__["structured_reviews"] = None
     run.config = {"trigger_label": "openhands-review"}
     run.repository = "owner/repo"
     run.token = "token"

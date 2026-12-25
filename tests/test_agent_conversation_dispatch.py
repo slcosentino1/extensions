@@ -40,6 +40,52 @@ def _restricted_launch_openapi():
     }
 
 
+
+
+class _DumpAgent:
+    def __init__(self, data):
+        self._data = data
+
+    def model_dump(self, mode="json"):
+        return self._data
+
+
+def _server_get(openapi, tools=("glob", "grep", "read_only_file_editor")):
+    def get(*args):
+        path = args[-1]
+        if path == "/openapi.json":
+            return openapi
+        if path == "/api/tools/":
+            return list(tools)
+        if path == "/server_info":
+            return {"tools_version": "1.69.4"}
+        if path.startswith("/api/conversations/"):
+            raise HTTPError("url", 404, "Not Found", {}, None)
+        raise AssertionError(f"unexpected GET {path}")
+    return get
+
+
+def _agent_payload(allowed, tool_names=(), skills=(), allowed_skills=()):
+    return _DumpAgent(
+        {
+            "kind": "Agent",
+            "allowed_tool_types": sorted(allowed),
+            "tools": [{"name": name} for name in tool_names],
+            "include_default_tools": sorted(
+                name for name in allowed if name in {"FinishTool", "InvokeSkillTool"}
+            ),
+            "mcp_config": {},
+            "agent_context": {
+                "allowed_skill_names": sorted(allowed_skills),
+                "skills": [{"name": name} for name in skills],
+                "load_user_skills": False,
+                "load_public_skills": False,
+                "load_project_skills": False,
+            },
+        }
+    )
+
+
 def _state_key(subject):
     conversation_id = uuid5(NAMESPACE_URL, f"automation-1:{subject}")
     return f"agent-conversation-{conversation_id}"
@@ -314,9 +360,15 @@ def test_restricted_review_work_carries_launch_policy_and_repository_workspace(
         MagicMock(side_effect=missing),
     )
     conversation = MagicMock()
+    conversation.agent = _agent_payload(
+        {"FinishTool", "GlobTool", "GrepTool", "InvokeSkillTool"},
+        tool_names=("glob", "grep"),
+        skills=("implementation-planning",),
+        allowed_skills=("implementation-planning",),
+    )
     create = MagicMock(return_value=conversation)
     monkeypatch.setattr(agent_conversation.RemoteConversation, "create", create)
-    verify_contract = MagicMock(return_value=_restricted_launch_openapi())
+    verify_contract = MagicMock(side_effect=_server_get(_restricted_launch_openapi()))
     monkeypatch.setattr(
         agent_conversation.AgentConversationDispatcher,
         "_agent_server_get",
@@ -358,8 +410,9 @@ def test_restricted_review_work_carries_launch_policy_and_repository_workspace(
         "glob": "openhands.tools.glob.definition",
         "grep": "openhands.tools.grep.definition",
     }
-    assert verify_contract.call_count == 2
-    verify_contract.assert_called_with("/openapi.json")
+    calls = [call.args[0] for call in verify_contract.call_args_list]
+    assert "/openapi.json" in calls and "/api/tools/" in calls
+    conversation.run.assert_called_once_with(blocking=False)
     conversation.close.assert_called_once_with()
 
 
@@ -381,12 +434,19 @@ def test_task_understanding_allowlist_does_not_load_planning_tool_modules(
         "attach",
         MagicMock(side_effect=missing),
     )
-    create = MagicMock(return_value=MagicMock())
+    conversation = MagicMock()
+    conversation.agent = _agent_payload(
+        {"FinishTool", "InvokeSkillTool"},
+        tool_names=(),
+        skills=("task-understanding",),
+        allowed_skills=("task-understanding",),
+    )
+    create = MagicMock(return_value=conversation)
     monkeypatch.setattr(agent_conversation.RemoteConversation, "create", create)
     monkeypatch.setattr(
         agent_conversation.AgentConversationDispatcher,
         "_agent_server_get",
-        MagicMock(return_value=_restricted_launch_openapi()),
+        _server_get(_restricted_launch_openapi()),
     )
 
     with _dispatcher(monkeypatch) as dispatcher:
@@ -1214,3 +1274,270 @@ def test_cloud_error_retry_renders_the_prompt_for_its_conversation(monkeypatch):
 
     assert result["disposition"] == "retried"
     assert cloud.sent == [f"review as {current}"]
+
+
+def _reviewer_server_get(openapi, *, tools=("read_only_file_editor",), version="1.69.4", conversations=None):
+    conversations = {} if conversations is None else conversations
+
+    def get(*args):
+        path = args[-1]
+        if path == "/openapi.json":
+            return openapi
+        if path == "/api/tools/":
+            return list(tools)
+        if path == "/server_info":
+            return {"tools_version": version}
+        if path.startswith("/api/conversations/"):
+            cid = path.rsplit("/", 1)[-1]
+            if cid in conversations:
+                return conversations[cid]
+            raise HTTPError("url", 404, "Not Found", {}, None)
+        raise AssertionError(f"unexpected GET {path}")
+
+    return get
+
+
+def _reviewer_agent_payload():
+    return _agent_payload(
+        {"FinishTool", "ReadOnlyFileEditorTool"},
+        tool_names=("read_only_file_editor",),
+        skills=(),
+        allowed_skills=(),
+    )
+
+
+def _reviewer_conversation_info(agent=None):
+    return {
+        "id": "22222222-2222-4222-8222-222222222222",
+        "agent": (agent or _reviewer_agent_payload()).model_dump(mode="json"),
+        "client_tools": [],
+    }
+
+
+def test_verify_reviewer_runtime_requires_tool_and_new_tools_version(monkeypatch):
+    openapi = _restricted_launch_openapi()
+    dispatcher = _dispatcher(monkeypatch)
+    monkeypatch.setattr(
+        agent_conversation.AgentConversationDispatcher,
+        "_agent_server_get",
+        _reviewer_server_get(openapi),
+    )
+    dispatcher.verify_reviewer_runtime()
+
+    missing = _dispatcher(monkeypatch)
+    monkeypatch.setattr(
+        agent_conversation.AgentConversationDispatcher,
+        "_agent_server_get",
+        _reviewer_server_get(openapi, tools=()),
+    )
+    with pytest.raises(RuntimeError, match="missing required restricted tools"):
+        missing.verify_reviewer_runtime()
+
+    stale = _dispatcher(monkeypatch)
+    monkeypatch.setattr(
+        agent_conversation.AgentConversationDispatcher,
+        "_agent_server_get",
+        _reviewer_server_get(openapi, version="1.69.3"),
+    )
+    with pytest.raises(RuntimeError, match="openhands-tools >= 1.69.4"):
+        stale.verify_reviewer_runtime()
+
+
+def test_verify_reviewer_runtime_rejects_non_empty_skill_allowlist(monkeypatch):
+    openapi = _restricted_launch_openapi()
+    openapi["components"]["schemas"]["AgentLaunchAdditions"]["properties"][
+        "allowed_skill_names"
+    ] = {"type": "array", "minItems": 1}
+    dispatcher = _dispatcher(monkeypatch)
+    monkeypatch.setattr(
+        agent_conversation.AgentConversationDispatcher,
+        "_agent_server_get",
+        _reviewer_server_get(openapi),
+    )
+    with pytest.raises(RuntimeError, match="empty Skill allowlist"):
+        dispatcher.verify_reviewer_runtime()
+
+
+def test_restricted_review_work_rejects_launched_agent_with_extra_tool(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(agent_conversation, "_register_tools", lambda: None)
+    monkeypatch.setenv("WORKSPACE_BASE", str(tmp_path))
+    workspace = MagicMock()
+    workspace.__enter__.return_value = workspace
+    workspace.working_dir = str(tmp_path)
+    workspace.get_secrets.return_value = {}
+    monkeypatch.setattr(agent_conversation, "RemoteWorkspace", lambda **_: workspace)
+    conversation = MagicMock()
+    conversation.agent = _DumpAgent(
+        {
+            **_reviewer_agent_payload().model_dump(mode="json"),
+            "tools": [{"name": "read_only_file_editor"}, {"name": "terminal"}],
+        }
+    )
+    create = MagicMock(return_value=conversation)
+    monkeypatch.setattr(agent_conversation.RemoteConversation, "create", create)
+    monkeypatch.setattr(
+        agent_conversation.AgentConversationDispatcher,
+        "_agent_server_get",
+        _reviewer_server_get(_restricted_launch_openapi()),
+    )
+
+    with _dispatcher(monkeypatch) as dispatcher:
+        with pytest.raises(RuntimeError, match="unauthorized tools"):
+            dispatcher.start_review_work(
+                "22222222-2222-4222-8222-222222222222",
+                "repo:pr:1",
+                "review",
+                allowed_tool_types=frozenset({"FinishTool", "ReadOnlyFileEditorTool"}),
+                allowed_skill_names=frozenset(),
+                workspace_path=str(tmp_path / "repo"),
+                conversation_secrets={},
+            )
+
+    conversation.run.assert_not_called()
+    conversation.close.assert_called_once_with()
+
+
+def test_restricted_review_work_creates_fresh_conversation_for_unrestricted_existing(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(agent_conversation, "_register_tools", lambda: None)
+    monkeypatch.setenv("WORKSPACE_BASE", str(tmp_path))
+    workspace = MagicMock()
+    workspace.__enter__.return_value = workspace
+    workspace.working_dir = str(tmp_path)
+    workspace.get_secrets.return_value = {}
+    monkeypatch.setattr(agent_conversation, "RemoteWorkspace", lambda **_: workspace)
+    old_id = "22222222-2222-4222-8222-222222222222"
+    broad = _DumpAgent(
+        {
+            "kind": "Agent",
+            "allowed_tool_types": ["TerminalTool", "FileEditorTool"],
+            "tools": [{"name": "terminal"}, {"name": "file_editor"}],
+            "include_default_tools": ["FinishTool"],
+            "mcp_config": {"server": {"command": "x"}},
+            "agent_context": {"allowed_skill_names": None, "skills": []},
+        }
+    )
+    existing = {"id": old_id, "agent": broad.model_dump(mode="json"), "client_tools": []}
+    conversation = MagicMock()
+    conversation.agent = _reviewer_agent_payload()
+    create = MagicMock(return_value=conversation)
+    monkeypatch.setattr(agent_conversation.RemoteConversation, "create", create)
+    attach = MagicMock()
+    monkeypatch.setattr(agent_conversation.RemoteConversation, "attach", attach)
+    monkeypatch.setattr(
+        agent_conversation.AgentConversationDispatcher,
+        "_agent_server_get",
+        _reviewer_server_get(
+            _restricted_launch_openapi(), conversations={old_id: existing}
+        ),
+    )
+
+    with _dispatcher(monkeypatch) as dispatcher:
+        result = dispatcher.start_review_work(
+            old_id,
+            "repo:pr:1",
+            "review",
+            allowed_tool_types=frozenset({"FinishTool", "ReadOnlyFileEditorTool"}),
+            allowed_skill_names=frozenset(),
+            workspace_path=str(tmp_path / "repo"),
+            conversation_secrets={},
+        )
+
+    attach.assert_not_called()
+    request = create.call_args.args[1]
+    assert str(request.conversation_id) != old_id
+    assert result == str(request.conversation_id)
+    assert request.secrets == {}
+    assert request.agent_launch_additions.allowed_tool_types == [
+        "FinishTool",
+        "ReadOnlyFileEditorTool",
+    ]
+    assert request.agent_launch_additions.allowed_skill_names == []
+    assert request.initial_message.run is False
+    conversation.run.assert_called_once_with(blocking=False)
+
+
+def test_restricted_review_work_reuses_verified_restricted_existing(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(agent_conversation, "_register_tools", lambda: None)
+    monkeypatch.setenv("WORKSPACE_BASE", str(tmp_path))
+    workspace = MagicMock()
+    workspace.__enter__.return_value = workspace
+    workspace.working_dir = str(tmp_path)
+    workspace.get_secrets.return_value = {}
+    monkeypatch.setattr(agent_conversation, "RemoteWorkspace", lambda **_: workspace)
+    old_id = "22222222-2222-4222-8222-222222222222"
+    monkeypatch.setattr(
+        agent_conversation.AgentConversationDispatcher,
+        "_agent_server_get",
+        _reviewer_server_get(
+            _restricted_launch_openapi(),
+            conversations={old_id: _reviewer_conversation_info()},
+        ),
+    )
+    create = MagicMock()
+    monkeypatch.setattr(agent_conversation.RemoteConversation, "create", create)
+
+    with _dispatcher(monkeypatch) as dispatcher:
+        result = dispatcher.start_review_work(
+            old_id,
+            "repo:pr:1",
+            "review",
+            allowed_tool_types=frozenset({"FinishTool", "ReadOnlyFileEditorTool"}),
+            allowed_skill_names=frozenset(),
+            workspace_path=str(tmp_path / "repo"),
+            conversation_secrets={},
+        )
+
+    assert result == old_id
+    create.assert_not_called()
+
+
+def test_restricted_review_work_fails_closed_on_unverifiable_existing(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(agent_conversation, "_register_tools", lambda: None)
+    monkeypatch.setenv("WORKSPACE_BASE", str(tmp_path))
+    workspace = MagicMock()
+    workspace.__enter__.return_value = workspace
+    workspace.working_dir = str(tmp_path)
+    workspace.get_secrets.return_value = {}
+    monkeypatch.setattr(agent_conversation, "RemoteWorkspace", lambda **_: workspace)
+
+    def failing_get(*args):
+        path = args[-1]
+        if path == "/openapi.json":
+            return _restricted_launch_openapi()
+        if path == "/api/tools/":
+            return ["read_only_file_editor"]
+        if path == "/server_info":
+            return {"tools_version": "1.69.4"}
+        raise RuntimeError("metadata unavailable")
+
+    monkeypatch.setattr(
+        agent_conversation.AgentConversationDispatcher,
+        "_agent_server_get",
+        failing_get,
+    )
+    create = MagicMock()
+    monkeypatch.setattr(agent_conversation.RemoteConversation, "create", create)
+
+    with _dispatcher(monkeypatch) as dispatcher:
+        with pytest.raises(RuntimeError, match="Cannot verify the existing conversation"):
+            dispatcher.start_review_work(
+                "22222222-2222-4222-8222-222222222222",
+                "repo:pr:1",
+                "review",
+                allowed_tool_types=frozenset(
+                    {"FinishTool", "ReadOnlyFileEditorTool"}
+                ),
+                allowed_skill_names=frozenset(),
+                workspace_path=str(tmp_path / "repo"),
+                conversation_secrets={},
+            )
+
+    create.assert_not_called()

@@ -35,6 +35,9 @@ def _reviews(
 def _reviewer(tmp_path, monkeypatch):
     module = worker("github-pr-reviewer", tmp_path, monkeypatch)
     run = object.__new__(module.PullRequestReviewer)
+    # Legacy agent-side publication tests keep exercising the old helpers
+    # directly; production always uses the restricted structured path.
+    run.__dict__["structured_reviews"] = None
     run.config = {"trigger_label": "openhands-review"}
     run.repository = "owner/repo"
     run.token = "token"
@@ -2392,6 +2395,7 @@ def _scan_reviewers(tmp_path, monkeypatch, repositories, *, max_new=None):
     reviewers = []
     for repository in repositories:
         run = object.__new__(module.PullRequestReviewer)
+        run.__dict__["structured_reviews"] = None
         run.config = {"trigger_label": "openhands-review"}
         if max_new is not None:
             run.config["max_new_per_run"] = max_new
@@ -2784,29 +2788,15 @@ def test_the_rendered_config_reads_a_positive_max_new_per_run(tmp_path, monkeypa
     assert config["max_new_per_run"] == 3
 
 
-def test_reviewer_conversation_receives_only_its_configured_github_secret(
-    tmp_path, monkeypatch
-):
+def test_reviewer_conversation_receives_no_github_credentials(tmp_path, monkeypatch):
     module = worker("github-pr-reviewer", tmp_path, monkeypatch)
 
     assert module.workflow._build_secrets_payload(
         "http://agent", "session-key", "GITHUB_REVIEWER_TOKEN"
-    ) == {
-        "GITHUB_REVIEWER_TOKEN": {
-            "kind": "LookupSecret",
-            "url": "/api/settings/secrets/GITHUB_REVIEWER_TOKEN",
-            "headers": {"X-Session-API-Key": "session-key"},
-        }
-    }
-
-
-def test_reviewer_secret_name_is_validated_before_forwarding(tmp_path, monkeypatch):
-    module = worker("github-pr-reviewer", tmp_path, monkeypatch)
-
-    with pytest.raises(ValueError, match="environment variable"):
-        module.workflow._build_secrets_payload(
-            "http://agent", "session-key", "../../GITHUB_DEVELOPER_TOKEN"
-        )
+    ) == {}
+    assert module.workflow._build_secrets_payload(
+        "http://agent", "session-key", "../../GITHUB_DEVELOPER_TOKEN"
+    ) == {}
 
 
 def test_the_rendered_config_coerces_a_whole_number_string_max_new_per_run(

@@ -86,13 +86,13 @@ The configured `github_token_secret` also needs read access to the private
 Platform fork. Bundle setup uses it to fetch and SHA-256 verify the pinned Task
 Assessment wheel before installing dependencies.
 
-The planning-capable bundle is version `1.2.7`. It installs hash-pinned SDK and
-Task Assessment wheels from the `slcosentino1` fork releases. The dispatcher
-checks the Agent Server OpenAPI contract for per-conversation tool and Skill
-allowlists and fails closed if either is missing. The matching Agent Server
-`1.69.0` image must also be deployed; the SDK wheels alone do not update the
-server running the automation. OpenHands Cloud currently fails closed for
-planning until its conversation API supports the same restrictions.
+The current bundle is version `1.3.2`. It installs hash-pinned SDK and Task
+Assessment wheels from the `slcosentino1` fork releases. The dispatcher checks
+the Agent Server OpenAPI contract for per-conversation tool and Skill
+allowlists and fails closed if either is missing. The serving Agent Server must
+have a compatible SDK/Tools runtime installed; the SDK wheels alone do not
+update the server running the automation. OpenHands Cloud currently fails
+closed for planning until its conversation API supports the same restrictions.
 
 ## Quick Start
 
@@ -162,12 +162,12 @@ this Extensions bundle. Update them in this order:
 
 ### Published runtime artifacts
 
-These direct wheel pins are the runtime inputs for bundle `1.2.10`:
+These direct wheel pins are the runtime inputs for bundle `1.3.2`:
 
 | Package | Release artifact | SHA-256 |
 | --- | --- | --- |
-| `openhands-sdk` `1.69.0` | [SDK release](https://github.com/slcosentino1/software-agent-sdk-private/releases/tag/v1.69.0) | `1baf2350f302f2cc6230743a03bbc74736e32e2243fd1a3d9881f127b2ece57c` |
-| `openhands-tools` `1.69.0` | [SDK release](https://github.com/slcosentino1/software-agent-sdk-private/releases/tag/v1.69.0) | `5d187596ca141727a0fc7065c1a2c4d7ebe4c512357551f5df2b8ff1336def98` |
+| `openhands-sdk` `1.69.4` | [SDK release](https://github.com/slcosentino1/software-agent-sdk-private/releases/tag/v1.69.4) | `ece6295eb7299d1552b09f893fbe6ba526a74fc708882d4270c6b490370d362f` |
+| `openhands-tools` `1.69.4` | [SDK release](https://github.com/slcosentino1/software-agent-sdk-private/releases/tag/v1.69.4) | `8332d0ee18b17da8269cba42b964c1b662c5b810dd0f03192919f4067422e3cf` |
 | `openhands-task-assessment[agent]` `0.2.0` | [Private Platform release](https://github.com/slcosentino1/openhands-engineering-platform/releases/tag/task-assessment-v0.2.0) | `7359774c7a37c86c109e7820023d528fc8e206ae384170a415b90febd7baa93a` |
 
 The wheels are pinned by immutable release URLs and hashes in
@@ -177,15 +177,16 @@ CI requires the `SDK_REPO_READ_TOKEN` Actions secret in this repository. The
 Issue-to-PR and PR Reviewer runtimes also need an Agent Server secret named
 `SDK_REPO_READ_TOKEN` with read access to the private SDK repository so setup
 can fetch and verify those wheels.
-The SDK server image is a separate artifact and must report `1.69.0` before the
-first real Issue run. Publishing the SDK wheels does not publish or update that
-image.
+The serving Agent Server runtime is a separate artifact and must expose the
+compatible `openhands-tools` version before the first real Issue run.
+Publishing the SDK wheels does not publish or update the Agent Server runtime.
 
 Source provenance: SDK PR [#1](https://github.com/slcosentino1/software-agent-sdk-private/pull/1)
 merged at `9472c0a719fc988adc0efb1cd2c315dd354cbbfd`; version bump commit
-`aa38f81d` prepared release `v1.69.0`. Platform PR
+`aa38f81d` prepared release `v1.69.0`. Release `v1.69.4` is built from SDK
+`main` commit `fd1339f10459070b233f436bbd66e03ece6795e7`. Platform PR
 [#32](https://github.com/slcosentino1/openhands-engineering-platform/pull/32)
 merged at `0b305d1b187783d2921e21e3d1fa96ffbb1b21a4` and produced release
-`task-assessment-v0.2.0`. Track the Agent Server image release separately from
-these package releases; do not start the real Issue run until that image is
+`task-assessment-v0.2.0`. Track the Agent Server runtime separately from these
+package releases; do not start the real Issue run until a compatible runtime is
 deployed.

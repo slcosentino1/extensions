@@ -44,11 +44,42 @@ _CLOUD_POLL_SECONDS = 3
 _MAX_ERROR_RETRIES = 2
 
 # Tool modules are loaded by the Agent Server for each conversation. Keep this
-# launch registry limited to the two read-only tools used by Planning.
+# launch registry limited to read-only inspection tools.
 _RESTRICTED_TOOL_MODULES = {
     "GlobTool": ("openhands.tools.glob", "GlobTool"),
     "GrepTool": ("openhands.tools.grep", "GrepTool"),
+    "ReadOnlyFileEditorTool": (
+        "openhands.tools.file_editor.readonly",
+        "ReadOnlyFileEditorTool",
+    ),
 }
+_RESTRICTED_TOOL_SPEC_NAMES = {
+    "GlobTool": "glob",
+    "GrepTool": "grep",
+    "ReadOnlyFileEditorTool": "read_only_file_editor",
+}
+_BUILTIN_TOOL_TYPES = frozenset(
+    {
+        "FinishTool",
+        "ThinkTool",
+        "InvokeSkillTool",
+        "SwitchLLMTool",
+        "VisionInspectTool",
+        "ClassifyAndSwitchLLMTool",
+    }
+)
+REVIEWER_ALLOWED_TOOL_TYPES = ("FinishTool", "ReadOnlyFileEditorTool")
+REVIEWER_MIN_TOOLS_VERSION = "1.69.4"
+
+
+def _version_tuple(value: str) -> tuple[int, ...]:
+    parts = []
+    for item in value.split("."):
+        digits = "".join(ch for ch in item if ch.isdigit())
+        if not digits:
+            raise ValueError("invalid version")
+        parts.append(int(digits))
+    return tuple(parts)
 
 
 def _register_tools() -> None:
@@ -255,6 +286,7 @@ class AgentConversationDispatcher:
         self.automation_id = str(payload["automation_id"])
         self._cloud = None if self.agent_url else CloudConversations()
         self._verified_launch_additions: set[str] = set()
+        self._verified_restricted_tools: set[str] = set()
         self._selected_llm_profile_ref = None
         self._workspace: RemoteWorkspace | None = None
         self._secrets = {}
@@ -529,10 +561,12 @@ class AgentConversationDispatcher:
         with urlopen(request, timeout=90) as response:
             return json.load(response)
 
-    def verify_restricted_launch_support(self) -> None:
-        """Require the serving Agent Server to advertise both launch allowlists."""
+    def verify_restricted_launch_support(self, required_tool_types=None) -> None:
+        """Verify launch allowlists and required tool registration on the server."""
         required = {"allowed_tool_types", "allowed_skill_names"}
         self.verify_agent_launch_additions_support(required)
+        if required_tool_types:
+            self._verify_required_tool_registration(required_tool_types)
 
     def verify_agent_launch_additions_support(self, required) -> None:
         if required <= self._verified_launch_additions:
@@ -555,7 +589,209 @@ class AgentConversationDispatcher:
                 f"The Agent Server cannot enforce {capability}; "
                 f"its API contract is missing: {missing}"
             )
+        skill_schema = properties.get("allowed_skill_names") or {}
+        if (
+            isinstance(skill_schema, dict)
+            and isinstance(skill_schema.get("minItems"), int)
+            and skill_schema["minItems"] > 0
+        ):
+            raise RuntimeError(
+                "The Agent Server cannot enforce an empty Skill allowlist "
+                "(allowed_skill_names minItems > 0)"
+            )
+        tool_schema = properties.get("allowed_tool_types") or {}
+        if (
+            isinstance(tool_schema, dict)
+            and tool_schema.get("type") not in (None, "array")
+        ):
+            raise RuntimeError(
+                "The Agent Server allowed_tool_types schema is not an array"
+            )
         self._verified_launch_additions.update(required)
+
+    def _expected_spec_names(self, allowed_tool_types) -> set[str]:
+        names = set()
+        for tool_type in allowed_tool_types or ():
+            if tool_type in _RESTRICTED_TOOL_SPEC_NAMES:
+                names.add(_RESTRICTED_TOOL_SPEC_NAMES[tool_type])
+            elif tool_type not in _BUILTIN_TOOL_TYPES:
+                raise RuntimeError(
+                    f"Cannot verify restricted tool type {tool_type!r}: "
+                    "the tool is not in the read-only launch registry"
+                )
+        return names
+
+    def _verify_required_tool_registration(self, allowed_tool_types) -> None:
+        expected = self._expected_spec_names(allowed_tool_types)
+        missing = expected - self._verified_restricted_tools
+        if not missing:
+            return
+        try:
+            registered = self._agent_server_get("/api/tools/")
+        except Exception as exc:  # noqa: BLE001 - fail closed on unverifiable catalog
+            raise RuntimeError(
+                "Cannot verify that the Agent Server has registered the required "
+                "restricted tools"
+            ) from exc
+        if not isinstance(registered, list):
+            raise RuntimeError(
+                "The Agent Server tool catalog is not a list of registered tools"
+            )
+        absent = sorted(missing - {str(name) for name in registered})
+        if absent:
+            raise RuntimeError(
+                "The Agent Server is missing required restricted tools: "
+                + ", ".join(absent)
+            )
+        self._verified_restricted_tools.update(missing)
+
+    def verify_reviewer_runtime(self) -> None:
+        """Verify the exact production Reviewer sandbox contract before launch."""
+        required = frozenset(REVIEWER_ALLOWED_TOOL_TYPES)
+        self.verify_restricted_launch_support(required)
+        try:
+            info = self._agent_server_get("/server_info")
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(
+                "Cannot verify the Agent Server openhands-tools version for the "
+                "restricted Reviewer"
+            ) from exc
+        version = info.get("tools_version") if isinstance(info, dict) else None
+        try:
+            ok = isinstance(version, str) and (
+                _version_tuple(version) >= _version_tuple(REVIEWER_MIN_TOOLS_VERSION)
+            )
+        except ValueError:
+            ok = False
+        if not ok:
+            raise RuntimeError(
+                "The Agent Server must run openhands-tools >= "
+                f"{REVIEWER_MIN_TOOLS_VERSION} to enforce the restricted Reviewer "
+                f"(reported: {version!r})"
+            )
+
+    @staticmethod
+    def _agent_dump(agent) -> dict:
+        if hasattr(agent, "model_dump"):
+            data = agent.model_dump(mode="json")
+        elif isinstance(agent, dict):
+            data = agent
+        else:
+            raise RuntimeError("Cannot inspect the launched agent configuration")
+        if not isinstance(data, dict):
+            raise RuntimeError("Cannot inspect the launched agent configuration")
+        return data
+
+    def _verify_restricted_agent_payload(
+        self,
+        agent,
+        allowed_tool_types,
+        allowed_skill_names,
+    ) -> None:
+        data = self._agent_dump(agent)
+        if data.get("kind") not in (None, "Agent"):
+            raise RuntimeError(
+                "Restricted launch resolved to an unsupported agent kind: "
+                f"{data.get('kind')!r}"
+            )
+        if data.get("mcp_config"):
+            raise RuntimeError("Restricted launch retained MCP configuration")
+        allowed = set(allowed_tool_types or ())
+        actual_allowed = set(data.get("allowed_tool_types") or ())
+        if not allowed or actual_allowed != allowed:
+            raise RuntimeError(
+                "Restricted launch did not preserve the requested tool allowlist "
+                f"(expected {sorted(allowed)}, got {sorted(actual_allowed)})"
+            )
+        expected_specs = self._expected_spec_names(allowed)
+        tool_names = {
+            str(tool.get("name"))
+            for tool in (data.get("tools") or ())
+            if isinstance(tool, dict)
+        }
+        if not tool_names <= expected_specs:
+            raise RuntimeError(
+                "Restricted launch retained unauthorized tools: "
+                f"{sorted(tool_names - expected_specs)}"
+            )
+        missing_specs = expected_specs - tool_names
+        if missing_specs:
+            raise RuntimeError(
+                "Restricted launch is missing required tools: "
+                f"{sorted(missing_specs)}"
+            )
+        defaults = set(data.get("include_default_tools") or ())
+        if not defaults <= allowed:
+            raise RuntimeError(
+                "Restricted launch retained unauthorized default tools: "
+                f"{sorted(defaults - allowed)}"
+            )
+        if allowed_skill_names is not None:
+            expected_skills = set(allowed_skill_names)
+            context = data.get("agent_context")
+            if not isinstance(context, dict):
+                raise RuntimeError(
+                    "Restricted launch did not return verifiable Skill state"
+                )
+            actual_skills = set(context.get("allowed_skill_names") or ())
+            if actual_skills != expected_skills:
+                raise RuntimeError(
+                    "Restricted launch did not preserve the requested Skill "
+                    f"allowlist (expected {sorted(expected_skills)}, "
+                    f"got {sorted(actual_skills)})"
+                )
+            configured_skills = {
+                str(item.get("name"))
+                for item in (context.get("skills") or ())
+                if isinstance(item, dict)
+            }
+            if not configured_skills <= expected_skills:
+                raise RuntimeError(
+                    "Restricted launch loaded unauthorized Skills: "
+                    f"{sorted(configured_skills - expected_skills)}"
+                )
+            for flag in (
+                "load_user_skills",
+                "load_public_skills",
+                "load_project_skills",
+            ):
+                if context.get(flag):
+                    raise RuntimeError(
+                        f"Restricted launch left {flag} enabled"
+                    )
+
+    def _existing_restricted_conversation_state(
+        self,
+        conversation_id,
+        allowed_tool_types,
+        allowed_skill_names,
+    ):
+        """Return True if existing matches restrictions, False if invalid, None if absent."""
+        try:
+            info = self._agent_server_get(
+                f"/api/conversations/{conversation_id}"
+            )
+        except HTTPError as exc:
+            if exc.code == 404:
+                return None
+            raise RuntimeError(
+                "Cannot verify the existing conversation before restricted reuse"
+            ) from exc
+        except Exception as exc:  # noqa: BLE001 - fail closed
+            raise RuntimeError(
+                "Cannot verify the existing conversation before restricted reuse"
+            ) from exc
+        if not isinstance(info, dict):
+            return False
+        if info.get("client_tools"):
+            return False
+        try:
+            self._verify_restricted_agent_payload(
+                info.get("agent"), allowed_tool_types, allowed_skill_names
+            )
+        except RuntimeError:
+            return False
+        return True
 
     def _deliver_cloud(
         self,
@@ -773,6 +1009,7 @@ class AgentConversationDispatcher:
         max_iterations=500,
         workspace_path=None,
         selected_llm_profile_ref=None,
+        conversation_secrets=None,
     ):
         if selected_llm_profile_ref is None:
             selected_llm_profile_ref = self._selected_llm_profile_ref
@@ -804,81 +1041,113 @@ class AgentConversationDispatcher:
                 prompt,
                 selected_llm_profile_ref,
             )
-            return
+            return str(conversation_id)
         if self._workspace is None:
             raise RuntimeError("Dispatcher must be used as a context")
-        try:
-            conversation = RemoteConversation.attach(
-                self._workspace, UUID(conversation_id), visualizer=None
+
+        additions = None
+        tool_module_qualnames = {}
+        if selected_llm_profile_ref is not None:
+            self._validate_selected_llm_profile(selected_llm_profile_ref)
+            additions = AgentLaunchAdditions(
+                selected_llm_profile_ref=selected_llm_profile_ref
             )
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code != 404:
-                raise
-            additions = None
-            tool_module_qualnames = {}
-            if selected_llm_profile_ref is not None:
-                self._validate_selected_llm_profile(selected_llm_profile_ref)
-                additions = AgentLaunchAdditions(
-                    selected_llm_profile_ref=selected_llm_profile_ref
+        if restricted:
+            self.verify_restricted_launch_support(allowed_tool_types)
+            fields = getattr(AgentLaunchAdditions, "model_fields", {})
+            required = {"allowed_tool_types", "allowed_skill_names", "skills"}
+            if AgentLaunchAdditions is None or not required <= fields.keys():
+                raise RuntimeError(
+                    "The installed OpenHands SDK cannot enforce the required "
+                    "planning launch restrictions"
                 )
-            if restricted:
-                self.verify_restricted_launch_support()
-                fields = getattr(AgentLaunchAdditions, "model_fields", {})
-                required = {"allowed_tool_types", "allowed_skill_names", "skills"}
-                if AgentLaunchAdditions is None or not required <= fields.keys():
-                    raise RuntimeError(
-                        "The installed OpenHands SDK cannot enforce the required "
-                        "planning launch restrictions"
-                    )
-                launch_values = {
-                    "skills": skills,
-                    "system_message_suffix_append": system_message_suffix,
-                    "allowed_tool_types": (
-                        sorted(allowed_tool_types)
-                        if allowed_tool_types is not None
-                        else None
-                    ),
-                    "allowed_skill_names": (
-                        sorted(allowed_skill_names)
-                        if allowed_skill_names is not None
-                        else None
-                    ),
-                }
-                if selected_llm_profile_ref is not None:
-                    launch_values["selected_llm_profile_ref"] = selected_llm_profile_ref
-                additions = AgentLaunchAdditions(**launch_values)
-                for tool_type, (module_name, class_name) in (
-                    _RESTRICTED_TOOL_MODULES.items()
-                ):
-                    if tool_type not in (allowed_tool_types or ()):
-                        continue
-                    try:
-                        module = __import__(module_name, fromlist=[class_name])
-                        tool_class = getattr(module, class_name)
-                    except (ImportError, AttributeError) as exc:
-                        raise RuntimeError(
-                            f"The planning tool {tool_type} is unavailable"
-                        ) from exc
-                    tool_module_qualnames[tool_class.name] = tool_class.__module__
-            conversation = RemoteConversation.create(
-                self._workspace,
-                StartConversationRequest(
-                    workspace=self._conversation_workspace(
-                        UUID(conversation_id), working_dir=workspace_path
-                    ),
-                    conversation_id=UUID(conversation_id),
-                    agent_profile_id=self.profile_id,
-                    secrets=self._secrets,
-                    max_iterations=max_iterations,
-                    tool_module_qualnames=tool_module_qualnames,
-                    agent_launch_additions=additions,
-                    initial_message=SendMessageRequest(
-                        content=[TextContent(text=prompt)], run=True
-                    ),
+            launch_values = {
+                "skills": skills,
+                "system_message_suffix_append": system_message_suffix,
+                "allowed_tool_types": (
+                    sorted(allowed_tool_types)
+                    if allowed_tool_types is not None
+                    else None
                 ),
-                visualizer=None,
+                "allowed_skill_names": (
+                    sorted(allowed_skill_names)
+                    if allowed_skill_names is not None
+                    else None
+                ),
+            }
+            if selected_llm_profile_ref is not None:
+                launch_values["selected_llm_profile_ref"] = selected_llm_profile_ref
+            additions = AgentLaunchAdditions(**launch_values)
+            for tool_type, (module_name, class_name) in (
+                _RESTRICTED_TOOL_MODULES.items()
+            ):
+                if tool_type not in (allowed_tool_types or ()):
+                    continue
+                try:
+                    module = __import__(module_name, fromlist=[class_name])
+                    tool_class = getattr(module, class_name)
+                except (ImportError, AttributeError) as exc:
+                    raise RuntimeError(
+                        f"The restricted tool {tool_type} is unavailable in the "
+                        "worker SDK"
+                    ) from exc
+                tool_module_qualnames[tool_class.name] = tool_class.__module__
+
+        cid = UUID(conversation_id)
+        if restricted:
+            existing = self._existing_restricted_conversation_state(
+                cid, allowed_tool_types, allowed_skill_names
             )
-        conversation.close()
+            if existing is True:
+                return str(cid)
+            if existing is False:
+                # Never attach to an existing conversation whose capabilities
+                # cannot be proven restricted; start a fresh restricted one.
+                cid = uuid4()
+        else:
+            try:
+                conversation = RemoteConversation.attach(
+                    self._workspace, cid, visualizer=None
+                )
+                conversation.close()
+                return str(cid)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code != 404:
+                    raise
+
+        supplied_secrets = (
+            self._secrets if conversation_secrets is None else conversation_secrets
+        )
+        conversation = RemoteConversation.create(
+            self._workspace,
+            StartConversationRequest(
+                workspace=self._conversation_workspace(
+                    cid, working_dir=workspace_path
+                ),
+                conversation_id=cid,
+                agent_profile_id=self.profile_id,
+                secrets=supplied_secrets,
+                max_iterations=max_iterations,
+                tool_module_qualnames=tool_module_qualnames,
+                agent_launch_additions=additions,
+                initial_message=SendMessageRequest(
+                    content=[TextContent(text=_render(prompt, cid))],
+                    run=not restricted,
+                ),
+            ),
+            visualizer=None,
+        )
+        try:
+            if restricted:
+                # Verify the server-resolved agent before allowing the first
+                # model turn to run. Never trust the request/schema alone.
+                self._verify_restricted_agent_payload(
+                    conversation.agent, allowed_tool_types, allowed_skill_names
+                )
+                conversation.run(blocking=False)
+        finally:
+            conversation.close()
+        return str(cid)
 
     def assessment_snapshot(self, conversation_id):
         """Return the completed response and the Skills the Agent invoked."""

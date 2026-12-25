@@ -1,10 +1,10 @@
 {
   "id": "github-pr-reviewer",
-  "version": "1.13.4",
+  "version": "1.14.0",
   "name": "GitHub code review",
   "category": "Code review",
-  "description": "An agent reviews GitHub pull requests when the configured review label is applied and posts the review on GitHub.",
-  "diagram": "flowchart TD\n  A([\"Review label added\"]) --> B[\"Validate repository and pull request\"]\n  B --> C{{\"Checks pass or bypass enabled?\"}}\n  C --> D[\"Agent reviews the pull request\"]\n  D --> E[\"Review posted on GitHub\"]\n  C -.->|\"no\"| F[\"Wait for another eligible trigger\"]",
+  "description": "A restricted reviewer analyzes GitHub pull requests when the configured review label is applied, and the trusted worker publishes the review on GitHub.",
+  "diagram": "flowchart TD\n  A([\"Review label added\"]) --> B[\"Validate repository and pull request\"]\n  B --> C{{\"Checks pass or bypass enabled?\"}}\n  C --> D[\"Worker prepares exact-head read-only checkout\"]\n  D --> E[\"Restricted agent analyzes and returns structured result\"]\n  E --> F[\"Worker validates and publishes review on GitHub\"]\n  C -.->|\"no\"| G[\"Wait for another eligible trigger\"]",
   "requires": {
     "integrations": {
       "github": {
@@ -18,7 +18,7 @@
   },
   "popularityRank": 100,
   "estimatedSetupMinutes": 4,
-  "exampleImplementation": "A label event selects a PR when the configured review label is applied. Optional scheduled discovery can resume explicit reviewer requests and inspect the wider open backlog; the review_only_labeled_prs setting restricts that discovery to labeled PRs. The bypass_check_gate setting skips CI eligibility checks for every otherwise eligible PR when an operator temporarily needs reviews to run despite blocked CI. The profile-backed agent clones the selected head in its runtime, applies an early repository-ownership and product/architecture scope gate, then reuses the established review workflow, runs appropriate tests, and publishes a readable native review. A native approval, or a maintainer-decision scope stop, can then be handed to a code-aware human maintainer.",
+  "exampleImplementation": "A label event selects a PR when the configured review label is applied. Optional scheduled discovery can resume explicit reviewer requests and inspect the wider open backlog; the review_only_labeled_prs setting restricts that discovery to labeled PRs. The bypass_check_gate setting skips CI eligibility checks for every otherwise eligible PR when an operator temporarily needs reviews to run despite blocked CI. The trusted worker downloads the exact head into an isolated checkout and launches a restricted Reviewer with only read-only file inspection and no Skills, MCP tools, shell, network, or GitHub credentials. The agent applies repository-ownership and product/architecture scope gates, analyzes the prepared checkout, and returns structured findings; the worker validates the result and publishes the review using its own GitHub credentials. A native approval, or a maintainer-decision scope stop, can then be handed to a code-aware human maintainer.",
   "impact": {
     "basis": "completed-runs",
     "one": "1 PR review sweep completed",
@@ -150,7 +150,7 @@
       }
     },
     "bundle": {
-      "version": "1.13.4",
+      "version": "1.14.0",
       "entrypoint": ".venv/bin/python worker.py",
       "setupScript": "setup.sh",
       "timeout": 300,

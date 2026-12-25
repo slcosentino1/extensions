@@ -213,9 +213,8 @@ Scheduled scans and events for matching repositories reconcile pending work.
 Scan cursors, delegated conversation subjects, and structured publication
 records and markers remain scoped to their source repository and PR. Equal PR
 numbers and head SHAs in different repositories cannot share a publication.
-Both default agent publication and optional structured worker publication use
-the existing publication protocol; this config does not enable structured
-publication automatically.
+The production catalog Reviewer always uses restricted worker-owned
+publication; it does not fall back to agent-side publication.
 
 Legacy `repos: ["owner/repo"]` and single `repository` configurations remain
 supported with their shared top-level settings. When `repositories` is present,
@@ -298,17 +297,41 @@ See [SKILL.md](SKILL.md#untrusted-heads).
 
 - [SKILL.md](SKILL.md) - Full setup workflow reference
 
-## Opt-in worker publication
+## Mandatory restricted worker publication
 
-Legacy agent publication is the default. With `structured_publication: true`,
-`worker.py` publishes the agent's JSON result, validating `head_sha`,
-`code_assessment` (`clean`, `material_findings`, `inconclusive`),
-`merge_readiness` (`ready`, `blocked`, `unknown`), summary, findings, and evidence.
-It chooses the event and footer. Only clean, ready results approve;
-the authenticated Reviewer identity must differ from the PR author. A
-self-authored PR stops with an identity error before publication. Missing merge
-requirements are not code defects.
-**This mode puts findings in the body, not inline threads.**
+The production catalog `worker.py` always launches the Reviewer with an
+enforced Agent Server allowlist and publishes the agent's structured JSON result
+itself. The Reviewer receives only `FinishTool` and the registered
+`read_only_file_editor` tool, with `allowed_skill_names=[]`; MCP tools,
+browser, terminal, writable file editing, shell, network access, plugin/workspace
+Skills, and direct GitHub publication are unavailable. The agent receives no
+GitHub token or other conversation secrets. The trusted worker fetches PR
+metadata and changed files, downloads the exact head into an isolated prepared
+checkout, verifies the Agent Server runtime capabilities, and publishes through
+the GitHub integration.
+
+The worker validates `head_sha`, `code_assessment` (`clean`,
+`material_findings`, `inconclusive`), `merge_readiness` (`ready`, `blocked`,
+`unknown`), summary, findings, and evidence. It chooses the event and footer.
+Only clean, ready results approve; the authenticated Reviewer identity must
+differ from the PR author. A self-authored PR stops with an identity error
+before publication. Missing merge requirements are not code defects. Invalid,
+incomplete, errored, or unverifiable results never approve.
+**Published findings are in the body, not inline threads.**
+
+Before launch, the worker verifies that Agent Server advertises the required
+launch additions, supports an empty Skill allowlist, has the
+`read_only_file_editor` tool registered, and reports `openhands-tools >=
+1.69.4`. The bundle pins the released SDK and Tools 1.69.4 wheels
+(`openhands_sdk-1.69.4-py3-none-any.whl` SHA-256
+`ece6295eb7299d1552b09f893fbe6ba526a74fc708882d4270c6b490370d362f`;
+`openhands_tools-1.69.4-py3-none-any.whl` SHA-256
+`8332d0ee18b17da8269cba42b964c1b662c5b810dd0f03192919f4067422e3cf`), and the
+serving Agent Server must have the same or newer runtime installed. The worker
+also verifies the server-resolved agent after creation before allowing its
+first model turn, and never attaches to an existing conversation whose
+restricted tool and Skill configuration cannot be proven. An incompatible or
+legacy conversation is replaced with a fresh restricted conversation.
 
 The publisher appends the claimed conversation's profile/model metadata before
 saving its publication intent. Receipt recovery uses that saved body, so a later
@@ -317,25 +340,21 @@ and leaves publication and handoff available.
 
 ### Operator prerequisites
 
-Keep disabled until you verify these prerequisites; setup is not automatic.
-
-- Bundle `publication.py`. Run periodic scans alongside event intake. Both recover
-  finished conversations before selecting new work.
+- Bundle `publication.py`, `agent_conversation.py`, and `worker.py`. Run
+  periodic scans alongside event intake. Both recover finished conversations
+  before selecting new work.
 - Set `REVIEW_COORDINATION_AUTOMATION_ID` to the same namespace for both automations,
   plus `REVIEW_COORDINATION_API_KEY` (a user-authorized automation API key) and
   `AUTOMATION_API_URL`. The API must support `automation_id` user auth, metadata
   versions, create-if-absent, and writes conditional on the stored version. The
   run's automation-scoped KV JWT (key-value storage token) is insufficient.
   Unsupported APIs stop publication.
-- Set `review_read_token_secret` and `review_profile_read_only: true` only after
-  independently verifying profile/sandbox isolation. This flag **does not enforce
-  isolation**. Agents must have read-only GitHub access, no publisher/coordination
-  credentials, and no write-capable MCP tools. The separate read token needs
-  pull-request, repository-content, and linked-issue read access; the worker
-  also needs issue read access to check handoff priority. Never add the coordination key to
-  the agent profile.
-- Verify Agent Server exposes execution status and
-  `/api/conversations/{id}/agent_final_response` returning `response`. Only
+- Keep the Reviewer's GitHub write credential exclusively in the worker
+  environment/secret store. Never pass `GITHUB_REVIEWER_TOKEN` into the agent
+  conversation.
+- Verify Agent Server exposes execution status,
+  `/api/conversations/{id}/agent_final_response` returning `response`,
+  `/api/tools/`, `/server_info`, and the required launch additions. Only
   `finished` results are used; no workspace-file transport is supported.
 - Set `scan_window: true` for the VM's rotating discovery window of ten unrequested
   PRs. Explicit candidates bypass this window. Automatic maintainer handoff for
