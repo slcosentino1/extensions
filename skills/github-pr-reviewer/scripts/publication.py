@@ -241,7 +241,17 @@ class StructuredReviews:
                 "author. Configure Reviewer with a token for a different GitHub "
                 "user, such as a dedicated bot account."
             )
-        subject = f"{run.repository.lower()}:pr:{pr['number']}:{run.github_login.lower()}"
+        automation_id = getattr(self.store, "automation_id", "")
+        subject = ":".join(
+            part
+            for part in (
+                str(automation_id),
+                run.repository.lower(),
+                f"pr:{pr['number']}",
+                run.github_login.lower(),
+            )
+            if part
+        )
         lease = self.store.claim(subject, existing_only=not start)
         if lease is None:
             return {"disposition": "in_progress", "conversation_id": ""}

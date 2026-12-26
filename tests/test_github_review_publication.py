@@ -52,6 +52,19 @@ def test_clean_structured_review_always_requests_formal_approval():
     assert payload["event"] == "APPROVE"
 
 
+def _kv_token(automation_id):
+    import base64
+
+    payload = base64.urlsafe_b64encode(
+        json.dumps({"automation_id": automation_id}).encode()
+    ).decode().rstrip("=")
+    return f"eyJhbGciOiJIUzI1NiJ9.{payload}.signature"
+
+
+TEST_AUTOMATION_ID = "11111111-1111-4111-8111-111111111111"
+TEST_KV_TOKEN = _kv_token(TEST_AUTOMATION_ID)
+
+
 @pytest.fixture
 def kv(monkeypatch):
     # HTTP boundary implements the documented namespace-global CAS contract.
@@ -65,7 +78,7 @@ def kv(monkeypatch):
             query = parse_qs(urlsplit(self.path).query)
             key = urlsplit(self.path).path.rsplit("/", 1)[-1]
             assert query["automation_id"] == ["11111111-1111-4111-8111-111111111111"]
-            assert self.headers["Authorization"] == "Bearer local-test-only"
+            assert self.headers["Authorization"] == f"Bearer {TEST_KV_TOKEN}"
             with lock:
                 value = state["values"].get(key)
                 code = 200
@@ -93,7 +106,7 @@ def kv(monkeypatch):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     monkeypatch.setenv("AUTOMATION_API_URL", f"http://127.0.0.1:{server.server_port}")
-    monkeypatch.setenv("AUTOMATION_KV_TOKEN", "local-test-only")
+    monkeypatch.setenv("AUTOMATION_KV_TOKEN", TEST_KV_TOKEN)
     monkeypatch.setenv(
         "AUTOMATION_EVENT_PAYLOAD",
         json.dumps({"automation_id": "11111111-1111-4111-8111-111111111111"}),
@@ -113,10 +126,10 @@ def test_review_coordination_uses_existing_automation_identity_without_extra_sec
     from urllib.error import HTTPError
 
     monkeypatch.setenv("AUTOMATION_API_URL", "https://automation.example")
-    monkeypatch.setenv("AUTOMATION_KV_TOKEN", "run-kv-token")
+    monkeypatch.setenv("AUTOMATION_KV_TOKEN", TEST_KV_TOKEN)
     monkeypatch.setenv(
         "AUTOMATION_EVENT_PAYLOAD",
-        json.dumps({"automation_id": "11111111-1111-4111-8111-111111111111"}),
+        json.dumps({"automation_id": TEST_AUTOMATION_ID}),
     )
     monkeypatch.delenv("REVIEW_COORDINATION_API_KEY", raising=False)
     monkeypatch.delenv("REVIEW_COORDINATION_AUTOMATION_ID", raising=False)
@@ -140,8 +153,8 @@ def test_review_coordination_uses_existing_automation_identity_without_extra_sec
     store = ReviewCoordination()
     assert store.request("review-state") is not None
     [request] = requests
-    assert "automation_id=11111111-1111-4111-8111-111111111111" in request.full_url
-    assert request.get_header("Authorization") == "Bearer run-kv-token"
+    assert f"automation_id={TEST_AUTOMATION_ID}" in request.full_url
+    assert request.get_header("Authorization") == f"Bearer {TEST_KV_TOKEN}"
 
 
 @pytest.mark.parametrize(
@@ -153,6 +166,18 @@ def test_review_coordination_uses_existing_automation_identity_without_extra_sec
             "valid Automation ID",
         ),
         ({"AUTOMATION_KV_TOKEN": None, "AUTOMATION_CALLBACK_API_KEY": None, "OPENHANDS_API_KEY": None}, "credential"),
+        (
+            {"AUTOMATION_KV_TOKEN": "not-a-jwt"},
+            "not a valid Automation KV token",
+        ),
+        (
+            {
+                "AUTOMATION_KV_TOKEN": _kv_token(
+                    "22222222-2222-4222-8222-222222222222"
+                )
+            },
+            "does not match the running Automation identity",
+        ),
         ({"AUTOMATION_API_URL": None}, "AUTOMATION_API_URL"),
     ],
 )
@@ -160,10 +185,10 @@ def test_review_coordination_rejects_missing_or_invalid_configuration(
     monkeypatch, updates, message
 ):
     monkeypatch.setenv("AUTOMATION_API_URL", "https://automation.example")
-    monkeypatch.setenv("AUTOMATION_KV_TOKEN", "run-kv-token")
+    monkeypatch.setenv("AUTOMATION_KV_TOKEN", TEST_KV_TOKEN)
     monkeypatch.setenv(
         "AUTOMATION_EVENT_PAYLOAD",
-        json.dumps({"automation_id": "11111111-1111-4111-8111-111111111111"}),
+        json.dumps({"automation_id": TEST_AUTOMATION_ID}),
     )
     for name, value in updates.items():
         if value is None:
@@ -176,7 +201,6 @@ def test_review_coordination_rejects_missing_or_invalid_configuration(
 
 def test_review_coordination_is_isolated_between_automation_instances(monkeypatch):
     monkeypatch.setenv("AUTOMATION_API_URL", "https://automation.example")
-    monkeypatch.setenv("AUTOMATION_KV_TOKEN", "shared-service-token")
     urls = []
 
     class Response:
@@ -197,6 +221,7 @@ def test_review_coordination_is_isolated_between_automation_instances(monkeypatc
     first_id = "11111111-1111-4111-8111-111111111111"
     second_id = "22222222-2222-4222-8222-222222222222"
     for automation_id in (first_id, second_id):
+        monkeypatch.setenv("AUTOMATION_KV_TOKEN", _kv_token(automation_id))
         monkeypatch.setenv(
             "AUTOMATION_EVENT_PAYLOAD",
             json.dumps({"automation_id": automation_id}),
@@ -437,6 +462,41 @@ def test_worker_reconciles_only_for_a_matching_event_or_scheduled_scan(runner, t
     actual._event_payload = lambda: event
     actual.run()
     assert len(reviews) == (1 if event is None else 0)
+
+
+def test_same_pr_head_in_two_automation_instances_have_distinct_identity(runner):
+    import copy
+
+    run, pr, _reviews, _starts = runner
+
+    class Store:
+        def __init__(self, automation_id):
+            self.automation_id = automation_id
+            self.subjects = []
+
+        def claim(self, subject, *, existing_only=False):
+            self.subjects.append(subject)
+
+            class Lease:
+                value = {}
+
+                def save(self, **changes):
+                    self.value.update(changes)
+
+                def release(self):
+                    pass
+
+            return Lease()
+
+    first_store = Store("11111111-1111-4111-8111-111111111111")
+    second_store = Store("22222222-2222-4222-8222-222222222222")
+    publisher = publication.StructuredReviews(run)
+    publisher.store = first_store
+    first = publisher.advance(pr, start=True)
+    publisher.store = second_store
+    second = publisher.advance(pr, start=True)
+    assert first_store.subjects[0] != second_store.subjects[0]
+    assert first["conversation_id"] != second["conversation_id"]
 
 
 def test_same_pr_and_head_in_two_repositories_publish_independently(runner, kv):

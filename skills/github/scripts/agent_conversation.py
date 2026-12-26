@@ -1,5 +1,6 @@
 """Idempotently deliver automation work to profile-backed conversations."""
 
+import base64
 import json
 import os
 import posixpath
@@ -1219,6 +1220,8 @@ class ReviewCoordination:
         key = api_key
         if not key:
             key = os.environ.get("AUTOMATION_KV_TOKEN", "")
+            if key:
+                self._verify_kv_token_identity(key, self.automation_id)
         if not key:
             key = (
                 os.environ.get("AUTOMATION_CALLBACK_API_KEY", "")
@@ -1246,6 +1249,26 @@ class ReviewCoordination:
             credential_header: f"{credential_prefix}{key}",
             "Content-Type": "application/json",
         }
+
+    @staticmethod
+    def _verify_kv_token_identity(token, automation_id):
+        parts = token.split(".")
+        if len(parts) != 3:
+            raise RuntimeError(
+                "AUTOMATION_KV_TOKEN is not a valid Automation KV token"
+            )
+        try:
+            padded = parts[1] + "=" * (-len(parts[1]) % 4)
+            claims = json.loads(base64.urlsafe_b64decode(padded.encode()))
+            token_id = str(UUID(str(claims["automation_id"])))
+        except (ValueError, TypeError, KeyError, AttributeError, UnicodeDecodeError):
+            raise RuntimeError(
+                "AUTOMATION_KV_TOKEN is not a valid Automation KV token"
+            ) from None
+        if token_id != automation_id:
+            raise RuntimeError(
+                "AUTOMATION_KV_TOKEN does not match the running Automation identity"
+            )
 
     def request(self, key, method="GET", value=None, condition=""):
         request = Request(
