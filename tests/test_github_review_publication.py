@@ -64,8 +64,8 @@ def kv(monkeypatch):
             from urllib.parse import parse_qs, urlsplit
             query = parse_qs(urlsplit(self.path).query)
             key = urlsplit(self.path).path.rsplit("/", 1)[-1]
-            assert query["automation_id"] == ["11111111-1111-1111-1111-111111111111"]
-            assert self.headers["X-Session-API-Key"] == "local-test-only"
+            assert query["automation_id"] == ["11111111-1111-4111-8111-111111111111"]
+            assert self.headers["Authorization"] == "Bearer local-test-only"
             with lock:
                 value = state["values"].get(key)
                 code = 200
@@ -93,12 +93,118 @@ def kv(monkeypatch):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     monkeypatch.setenv("AUTOMATION_API_URL", f"http://127.0.0.1:{server.server_port}")
-    monkeypatch.setenv("REVIEW_COORDINATION_API_KEY", "local-test-only")
-    monkeypatch.setenv("REVIEW_COORDINATION_AUTOMATION_ID", "11111111-1111-1111-1111-111111111111")
+    monkeypatch.setenv("AUTOMATION_KV_TOKEN", "local-test-only")
+    monkeypatch.setenv(
+        "AUTOMATION_EVENT_PAYLOAD",
+        json.dumps({"automation_id": "11111111-1111-4111-8111-111111111111"}),
+    )
+    monkeypatch.delenv("REVIEW_COORDINATION_API_KEY", raising=False)
+    monkeypatch.delenv("REVIEW_COORDINATION_AUTOMATION_ID", raising=False)
     yield state
     server.shutdown()
     thread.join()
     server.server_close()
+
+
+def test_review_coordination_uses_existing_automation_identity_without_extra_secrets(
+    monkeypatch,
+):
+    import io
+    from urllib.error import HTTPError
+
+    monkeypatch.setenv("AUTOMATION_API_URL", "https://automation.example")
+    monkeypatch.setenv("AUTOMATION_KV_TOKEN", "run-kv-token")
+    monkeypatch.setenv(
+        "AUTOMATION_EVENT_PAYLOAD",
+        json.dumps({"automation_id": "11111111-1111-4111-8111-111111111111"}),
+    )
+    monkeypatch.delenv("REVIEW_COORDINATION_API_KEY", raising=False)
+    monkeypatch.delenv("REVIEW_COORDINATION_AUTOMATION_ID", raising=False)
+    requests = []
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def read(self):
+            return b"{}"
+
+    def fake_urlopen(request, timeout):
+        requests.append(request)
+        return Response()
+
+    monkeypatch.setattr("agent_conversation.urlopen", fake_urlopen)
+    store = ReviewCoordination()
+    assert store.request("review-state") is not None
+    [request] = requests
+    assert "automation_id=11111111-1111-4111-8111-111111111111" in request.full_url
+    assert request.get_header("Authorization") == "Bearer run-kv-token"
+
+
+@pytest.mark.parametrize(
+    ("updates", "message"),
+    [
+        ({"AUTOMATION_EVENT_PAYLOAD": None}, "event payload"),
+        (
+            {"AUTOMATION_EVENT_PAYLOAD": json.dumps({"automation_id": "not-a-uuid"})},
+            "valid Automation ID",
+        ),
+        ({"AUTOMATION_KV_TOKEN": None, "AUTOMATION_CALLBACK_API_KEY": None, "OPENHANDS_API_KEY": None}, "credential"),
+        ({"AUTOMATION_API_URL": None}, "AUTOMATION_API_URL"),
+    ],
+)
+def test_review_coordination_rejects_missing_or_invalid_configuration(
+    monkeypatch, updates, message
+):
+    monkeypatch.setenv("AUTOMATION_API_URL", "https://automation.example")
+    monkeypatch.setenv("AUTOMATION_KV_TOKEN", "run-kv-token")
+    monkeypatch.setenv(
+        "AUTOMATION_EVENT_PAYLOAD",
+        json.dumps({"automation_id": "11111111-1111-4111-8111-111111111111"}),
+    )
+    for name, value in updates.items():
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    with pytest.raises(RuntimeError, match=message):
+        ReviewCoordination()
+
+
+def test_review_coordination_is_isolated_between_automation_instances(monkeypatch):
+    monkeypatch.setenv("AUTOMATION_API_URL", "https://automation.example")
+    monkeypatch.setenv("AUTOMATION_KV_TOKEN", "shared-service-token")
+    urls = []
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def read(self):
+            return b"{}"
+
+    def fake_urlopen(request, timeout):
+        urls.append(request.full_url)
+        return Response()
+
+    monkeypatch.setattr("agent_conversation.urlopen", fake_urlopen)
+    first_id = "11111111-1111-4111-8111-111111111111"
+    second_id = "22222222-2222-4222-8222-222222222222"
+    for automation_id in (first_id, second_id):
+        monkeypatch.setenv(
+            "AUTOMATION_EVENT_PAYLOAD",
+            json.dumps({"automation_id": automation_id}),
+        )
+        ReviewCoordination().request("review-work-shared-key")
+    assert f"automation_id={first_id}" in urls[0]
+    assert f"automation_id={second_id}" in urls[1]
+    assert first_id not in urls[1] and second_id not in urls[0]
 
 
 def test_atomic_claim_and_fencing(kv):
@@ -626,3 +732,63 @@ def test_structured_provenance_failure_preserves_publication_and_completion(
     assert len(reviews) == 1
     assert reviews[0]["body"].endswith("✅ APPROVED")
     run._finish_completed_review.assert_called_once()
+
+def test_interrupted_active_review_retries_with_a_fresh_conversation(runner, kv):
+    run, pr, reviews, starts = runner
+    publisher = publication.StructuredReviews(run)
+    first = publisher.advance(pr, start=True)
+    assert first["disposition"] == "created"
+    run.dispatcher.review_snapshot = lambda cid: ("error", "")
+    with pytest.raises(RuntimeError, match="ended in 'error'"):
+        publisher.advance(pr)
+    assert not reviews
+    assert next(iter(kv["values"].values()))["status"] == "retry"
+
+    run.dispatcher.review_snapshot = lambda cid: ("finished", artifact())
+    second = publisher.advance(pr)
+    assert second["disposition"] == "created"
+    assert second["conversation_id"] != first["conversation_id"]
+    assert len(starts) == 2
+    assert publisher.advance(pr)["disposition"] == "published"
+    assert len(reviews) == 1
+
+
+def test_failed_start_is_retried_and_can_publish(runner, kv):
+    run, pr, reviews, starts = runner
+    calls = []
+    original = run.dispatcher.start_review_work
+
+    def flaky(*args, **kwargs):
+        calls.append(args)
+        if len(calls) == 1:
+            raise RuntimeError("temporary start failure")
+        return original(*args, **kwargs)
+
+    run.dispatcher.start_review_work = flaky
+    publisher = publication.StructuredReviews(run)
+    with pytest.raises(RuntimeError, match="temporary start failure"):
+        publisher.advance(pr, start=True)
+    assert next(iter(kv["values"].values()))["status"] == "retry"
+    retried = publisher.advance(pr, start=True)
+    assert retried["disposition"] == "created"
+    assert len(calls) == 2
+    assert publisher.advance(pr)["disposition"] == "published"
+    assert len(reviews) == 1
+
+
+def test_missing_conversation_recovers_after_start_grace(runner, kv, monkeypatch):
+    run, pr, reviews, starts = runner
+    publisher = publication.StructuredReviews(run)
+    first = publisher.advance(pr, start=True)
+    run.dispatcher.review_snapshot = lambda cid: ("missing", "")
+    # Within the grace window the original start may still be appearing.
+    assert publisher.advance(pr, start=True)["disposition"] == "in_progress"
+    record = next(iter(kv["values"].values()))
+    record["started_at"] = 0
+    kv["version"] += 1
+    recovered = publisher.advance(pr)
+    assert recovered["disposition"] == "created"
+    assert recovered["conversation_id"] != first["conversation_id"]
+    run.dispatcher.review_snapshot = lambda cid: ("finished", artifact())
+    assert publisher.advance(pr)["disposition"] == "published"
+    assert len(reviews) == 1

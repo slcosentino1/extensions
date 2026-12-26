@@ -252,7 +252,7 @@ def test_invalid_or_error_agent_output_never_approves_and_posts_nothing(
     with pytest.raises(RuntimeError, match="ended in 'error'"):
         run2.structured_reviews.advance(pr2)
     assert not reviews2
-    assert lease2.value["status"] == "invalid"
+    assert lease2.value["status"] == "retry"
 
 
 def test_publication_failure_is_not_reported_as_published(tmp_path, monkeypatch):
