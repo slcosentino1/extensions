@@ -343,12 +343,14 @@ and leaves publication and handoff available.
 - Bundle `publication.py`, `agent_conversation.py`, and `worker.py`. Run
   periodic scans alongside event intake. Both recover finished conversations
   before selecting new work.
-- Set `REVIEW_COORDINATION_AUTOMATION_ID` to the same namespace for both automations,
-  plus `REVIEW_COORDINATION_API_KEY` (a user-authorized automation API key) and
-  `AUTOMATION_API_URL`. The API must support `automation_id` user auth, metadata
-  versions, create-if-absent, and writes conditional on the stored version. The
-  run's automation-scoped KV JWT (key-value storage token) is insufficient.
-  Unsupported APIs stop publication.
+- No separate coordination secret is required. The worker uses the run's
+  existing Automation identity (`automation_id` from `AUTOMATION_EVENT_PAYLOAD`),
+  `AUTOMATION_API_URL`, and the existing Automation KV authentication
+  (`AUTOMATION_KV_TOKEN`, or the runtime Automation API credential where a KV
+  token is not injected). Each Automation instance therefore has its own
+  isolated KV namespace, and repository/PR keys keep repositories isolated
+  within it. Missing or invalid identity/authentication fails before review
+  work starts; it never falls back to agent-side publication.
 - Keep the Reviewer's GitHub write credential exclusively in the worker
   environment/secret store. Never pass `GITHUB_REVIEWER_TOKEN` into the agent
   conversation.
@@ -371,15 +373,22 @@ Time-limited locks (leases) coordinate work for each repository/PR/reviewer.
 The head, latest request and label events, and latest non-bot clarification
 identify a work version (generation) across triggers.
 
-Intent is recorded before POST. Lost responses/receipts trigger a search by
-exact marker, account, and head. **An empty search never
-permits retrying an uncertain POST.** Completed/rejected generations stay recorded.
-Missing/failed starts are held for inspection, including records left in
-`starting` after a crash. Inspect the recorded conversation ID and server status
-before repairing the record; do not blindly restart a possibly running agent.
-Invalid/stale results wait for new work. Handoff intent is retained: crashes during handoff require operator
-reconciliation. Inspect shared `review-work-*` records before manual repair.
-Never delete uncertain POST intents just because a review is not yet visible.
+Intent is recorded before starting a conversation or POSTing a review. Lost
+publication responses/receipts trigger a search by exact marker, account, and
+head. **An empty search never permits retrying an uncertain POST.** Completed or
+rejected generations stay recorded.
+
+Transient conversation start failures, conversations that end in `error` or
+`stuck`, and active records whose conversation never appeared after a short
+grace window are retried with a fresh restricted conversation, up to two
+attempts per work generation. Simple reviews follow the same four states
+(`active`, `retry`, `posting`, `published`) with no extra approval workflow; a
+new request, label event, clarification, or head SHA creates a new generation.
+Invalid results remain quarantined until a new generation or explicit operator
+repair. Handoff intent is retained: crashes during handoff require operator
+reconciliation. Inspect `review-work-*` records in the Automation's own KV
+namespace before manual repair. Never delete uncertain POST intents just because
+a review is not yet visible.
 
 Publication is **not guaranteed exactly once**. GitHub cannot reject a review POST
 based on an expired lease or require the head to remain unchanged. The worker pins

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import time
 from uuid import NAMESPACE_URL, uuid5
 
 from agent_conversation import ReviewCoordination
@@ -210,7 +211,21 @@ def structured_prompt(
     )
 
 
+MAX_REVIEW_ATTEMPTS = 2
+_START_GRACE_SECONDS = 60
+
+
 class StructuredReviews:
+    """Worker-owned publication over the Automation's existing KV namespace.
+
+    Each repository/PR/reviewer has one durable work record. The worker claims
+    a short lease, records intent before starting or publishing, and reconciles
+    the recorded conversation or GitHub review on later scans. Transient start
+    or conversation failures are retried with a fresh restricted conversation
+    up to MAX_REVIEW_ATTEMPTS; uncertain publication POSTs are reconciled by
+    their exact marker instead of being retried blindly.
+    """
+
     def __init__(self, run):
         self.run = run
         self.store = ReviewCoordination()
@@ -226,7 +241,17 @@ class StructuredReviews:
                 "author. Configure Reviewer with a token for a different GitHub "
                 "user, such as a dedicated bot account."
             )
-        subject = f"{run.repository.lower()}:pr:{pr['number']}:{run.github_login.lower()}"
+        automation_id = getattr(self.store, "automation_id", "")
+        subject = ":".join(
+            part
+            for part in (
+                str(automation_id),
+                run.repository.lower(),
+                f"pr:{pr['number']}",
+                run.github_login.lower(),
+            )
+            if part
+        )
         lease = self.store.claim(subject, existing_only=not start)
         if lease is None:
             return {"disposition": "in_progress", "conversation_id": ""}
@@ -234,6 +259,15 @@ class StructuredReviews:
             return self._advance(lease, subject, pr, generation, start, explicit, label, trigger)
         finally:
             lease.release()
+
+    @staticmethod
+    def _attempts_for(record, work):
+        if record.get("work") != work:
+            return 0
+        try:
+            return max(0, int(record.get("attempts") or 0))
+        except (TypeError, ValueError):
+            return 0
 
     def _advance(self, lease, subject, pr, generation, start, explicit=False, label=None, trigger=None):
         run, record = self.run, lease.value
@@ -243,6 +277,7 @@ class StructuredReviews:
         completed = record.get("completed", [])
         cid = record.get("conversation_id", "")
         result = {"disposition": "in_progress", "conversation_id": cid}
+
         if status in {"posting", "published"}:
             if status == "posting":
                 matches = [review for review in run.gh_pages(f"/pulls/{pr['number']}/reviews")
@@ -257,7 +292,9 @@ class StructuredReviews:
             self._complete(lease, pr)
             if current == work or not start:
                 return {**result, "disposition": "deduplicated"}
-        elif status in {"starting", "active"}:
+            status = None
+
+        if status == "active":
             requested_profile = getattr(
                 run.dispatcher, "_selected_llm_profile_ref", None
             )
@@ -270,67 +307,81 @@ class StructuredReviews:
                     "refusing to resume it"
                 )
             execution, raw = run.dispatcher.review_snapshot(cid)
+            if execution == "finished":
+                if record["head"] != head:
+                    lease.save(status="stale", retired=list(dict.fromkeys([*record.get("retired", []), current])))
+                    return result
+                marker = f"<!-- openhands-review-work:{current} -->"
+                try:
+                    payload = review_payload(raw, head, marker)
+                except (ValueError, TypeError) as exc:
+                    lease.save(status="invalid", error=str(exc), retired=list(dict.fromkeys([*record.get("retired", []), current])))
+                    raise
+                fresh = run.gh("GET", f"/pulls/{pr['number']}")
+                if fresh["head"]["sha"] != head or fresh.get("state") != "open" or (fresh.get("draft") and not record.get("explicit")):
+                    lease.save(status="stale", retired=list(dict.fromkeys([*record.get("retired", []), current])))
+                    return result
+                # Attribute the claimed conversation before saving publication intent.
+                # Recovery keeps this payload even if its profile is edited later.
+                from main import _with_llm_provenance, _without_llm_provenance
+
+                # Agent text cannot provide attribution, even when metadata is gone.
+                payload["body"] = _without_llm_provenance(payload["body"])
+                try:
+                    selected_profile = record.get("selected_llm_profile_ref")
+                    if selected_profile is None:
+                        provenance = run.dispatcher.llm_provenance(cid)
+                    else:
+                        provenance = run.dispatcher.llm_provenance(
+                            cid, selected_llm_profile_ref=selected_profile
+                        )
+                    if provenance is not None:
+                        payload["body"] = _with_llm_provenance(payload["body"], *provenance)
+                except Exception as exc:  # noqa: BLE001 - display never blocks publication
+                    print(json.dumps({"repository": run.repository, "pr": pr["number"],
+                                      "llm_provenance_error": f"{type(exc).__name__}: {exc}"}),
+                          flush=True)
+                # Intent precedes the only POST; failures require reconciliation.
+                lease.save(status="posting", marker=marker, payload=payload)
+                review = run.gh("POST", f"/pulls/{pr['number']}/reviews", payload)
+                if not review.get("id"):
+                    raise RuntimeError("GitHub returned no receipt; reconcile next scan")
+                lease.save(status="published", completed=list(dict.fromkeys([*completed, current])), receipt={"id": review["id"], "url": review.get("html_url")})
+                self._complete(lease, pr)
+                return {**result, "disposition": "published"}
             if execution in {"error", "stuck"}:
-                lease.save(
-                    status="invalid",
-                    error=f"Reviewer conversation ended in state {execution!r}",
-                )
-                raise RuntimeError(
+                error = (
                     f"Reviewer conversation {cid} ended in {execution!r}; "
                     "no review was published"
                 )
-            if execution != "finished":
-                # Missing/in-progress/unknown creation is quarantined, not restarted.
+                lease.save(status="retry", error=error)
+                raise RuntimeError(error)
+            if execution == "missing":
+                started_at = float(record.get("started_at") or 0)
+                if time.time() - started_at < _START_GRACE_SECONDS:
+                    return result
+                lease.save(status="retry", error="Reviewer conversation was not created")
+                status = "retry"
+            else:
+                # Running, idle, paused, or otherwise not terminal: keep waiting.
                 return result
-            if record["head"] != head:
-                lease.save(status="stale", retired=list(dict.fromkeys([*record.get("retired", []), current])))
-                return result
-            marker = f"<!-- openhands-review-work:{current} -->"
-            try:
-                payload = review_payload(raw, head, marker)
-            except (ValueError, TypeError) as exc:
-                lease.save(status="invalid", error=str(exc), retired=list(dict.fromkeys([*record.get("retired", []), current])))
-                raise
-            fresh = run.gh("GET", f"/pulls/{pr['number']}")
-            if fresh["head"]["sha"] != head or fresh.get("state") != "open" or (fresh.get("draft") and not record.get("explicit")):
-                lease.save(status="stale", retired=list(dict.fromkeys([*record.get("retired", []), current])))
-                return result
-            # Attribute the claimed conversation before saving publication intent.
-            # Recovery keeps this payload even if its profile is edited later.
-            from main import _with_llm_provenance, _without_llm_provenance
 
-            # Agent text cannot provide attribution, even when metadata is gone.
-            payload["body"] = _without_llm_provenance(payload["body"])
-            try:
-                selected_profile = record.get("selected_llm_profile_ref")
-                if selected_profile is None:
-                    provenance = run.dispatcher.llm_provenance(cid)
-                else:
-                    provenance = run.dispatcher.llm_provenance(
-                        cid, selected_llm_profile_ref=selected_profile
-                    )
-                if provenance is not None:
-                    payload["body"] = _with_llm_provenance(payload["body"], *provenance)
-            except Exception as exc:  # noqa: BLE001 - display never blocks publication
-                print(json.dumps({"repository": run.repository, "pr": pr["number"],
-                                  "llm_provenance_error": f"{type(exc).__name__}: {exc}"}),
-                      flush=True)
-            # Intent precedes the only POST; failures require reconciliation.
-            lease.save(status="posting", marker=marker, payload=payload)
-            review = run.gh("POST", f"/pulls/{pr['number']}/reviews", payload)
-            if not review.get("id"):
-                raise RuntimeError("GitHub returned no receipt; reconcile next scan")
-            lease.save(status="published", completed=list(dict.fromkeys([*completed, current])), receipt={"id": review["id"], "url": review.get("html_url")})
-            self._complete(lease, pr)
-            return {**result, "disposition": "published"}
-        elif status not in {None, "stale", "invalid"}:
+        attempts = self._attempts_for(record, work)
+        if status == "retry":
+            if attempts >= MAX_REVIEW_ATTEMPTS:
+                error = record.get("error") or "Reviewer conversation did not complete"
+                lease.save(status="invalid", error=error)
+                raise RuntimeError(f"{error} (retry limit reached)")
+        elif status not in {None, "invalid", "stale"}:
             raise RuntimeError(f"Unknown review state {status!r}; operator reconciliation required")
         elif current == work:
             return {**result, "disposition": "deduplicated"}
-        if not start:
+
+        if not start and status != "retry":
             return {**result, "disposition": "deduplicated"}
         if work in [*lease.value.get("completed", []), *lease.value.get("retired", [])]:
             return {**result, "disposition": "deduplicated"}
+
         verify_runtime = getattr(run.dispatcher, "verify_reviewer_runtime", None)
         if not callable(verify_runtime):
             raise RuntimeError(
@@ -355,14 +406,35 @@ class StructuredReviews:
             workspace_path=workspace_path,
             changed_files=files,
         )
-        cid = str(uuid5(NAMESPACE_URL, "structured-review:" + work))
+        attempt = attempts + 1
+        base_cid = str(uuid5(NAMESPACE_URL, "structured-review:" + work))
+        cid = (
+            base_cid
+            if attempt == 1
+            else str(uuid5(NAMESPACE_URL, f"structured-review:{work}:{attempt}"))
+        )
         selected_profile = getattr(
             run.dispatcher, "_selected_llm_profile_ref", None
         )
-        lease.save(work=work, head=head, generation=generation, status="starting", conversation_id=cid,
-                   marker=None, receipt=None, payload=None, explicit=explicit, label=label, trigger=trigger,
-                   completion="pending", workspace_path=str(workspace_path),
-                   selected_llm_profile_ref=selected_profile)
+        lease.save(
+            work=work,
+            head=head,
+            generation=generation,
+            status="active",
+            conversation_id=cid,
+            attempts=attempt,
+            started_at=time.time(),
+            marker=None,
+            receipt=None,
+            payload=None,
+            explicit=explicit,
+            label=label,
+            trigger=trigger,
+            completion="pending",
+            workspace_path=str(workspace_path),
+            selected_llm_profile_ref=selected_profile,
+            error=None,
+        )
         launch = {
             "allowed_tool_types": ["FinishTool", "ReadOnlyFileEditorTool"],
             "allowed_skill_names": [],
@@ -380,7 +452,7 @@ class StructuredReviews:
             )
         except Exception as exc:
             lease.save(
-                status="invalid",
+                status="retry",
                 error=f"{type(exc).__name__}: {exc}",
             )
             raise

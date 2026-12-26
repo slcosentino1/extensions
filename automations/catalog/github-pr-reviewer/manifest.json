@@ -1,6 +1,6 @@
 {
   "id": "github-pr-reviewer",
-  "version": "1.14.0",
+  "version": "1.14.1",
   "name": "GitHub code review",
   "category": "Code review",
   "description": "A restricted reviewer analyzes GitHub pull requests when the configured review label is applied, and the trusted worker publishes the review on GitHub.",
@@ -150,7 +150,7 @@
       }
     },
     "bundle": {
-      "version": "1.14.0",
+      "version": "1.14.1",
       "entrypoint": ".venv/bin/python worker.py",
       "setupScript": "setup.sh",
       "timeout": 300,

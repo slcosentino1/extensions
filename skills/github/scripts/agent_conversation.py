@@ -1,5 +1,6 @@
 """Idempotently deliver automation work to profile-backed conversations."""
 
+import base64
 import json
 import os
 import posixpath
@@ -1180,18 +1181,94 @@ class AgentConversationDispatcher:
 
 
 class ReviewCoordination:
-    """CAS against the automation service's shared, user-authorized KV namespace."""
+    """CAS against this Automation's existing KV namespace and runtime identity.
 
-    def __init__(self):
-        namespace = os.environ.get("REVIEW_COORDINATION_AUTOMATION_ID")
-        key = os.environ.get("REVIEW_COORDINATION_API_KEY")
-        if not namespace or not key:
+    The Automation service already scopes KV tokens and runtime credentials to
+    the run's Automation identity. Reusing that identity gives each Automation
+    instance an isolated namespace without introducing separate coordination
+    secrets. Explicit arguments remain available for callers that coordinate a
+    different authorized Automation namespace.
+    """
+
+    def __init__(
+        self,
+        namespace=None,
+        api_key=None,
+        *,
+        credential_header="Authorization",
+        credential_prefix="Bearer ",
+    ):
+        if namespace is None:
+            raw = os.environ.get("AUTOMATION_EVENT_PAYLOAD", "")
+            if not raw:
+                raise RuntimeError(
+                    "Automation event payload with automation_id is required for "
+                    "structured review coordination"
+                )
+            try:
+                namespace = json.loads(raw)["automation_id"]
+            except (json.JSONDecodeError, KeyError, TypeError):
+                raise RuntimeError(
+                    "Automation event payload is missing a valid automation_id"
+                ) from None
+        try:
+            self.automation_id = str(UUID(str(namespace)))
+        except (ValueError, TypeError, AttributeError):
             raise RuntimeError(
-                "Structured reviews require shared coordination namespace and API key"
+                "Structured review coordination requires a valid Automation ID"
+            ) from None
+        key = api_key
+        if not key:
+            key = os.environ.get("AUTOMATION_KV_TOKEN", "")
+            if key:
+                self._verify_kv_token_identity(key, self.automation_id)
+        if not key:
+            key = (
+                os.environ.get("AUTOMATION_CALLBACK_API_KEY", "")
+                if os.environ.get("AGENT_SERVER_URL")
+                else os.environ.get("OPENHANDS_API_KEY", "")
             )
-        self.query = urlencode({"automation_id": str(UUID(namespace))})
-        self.base = os.environ["AUTOMATION_API_URL"].rstrip("/")
-        self.headers = {"X-Session-API-Key": key, "Content-Type": "application/json"}
+        if not key:
+            key = (
+                os.environ.get("OPENHANDS_API_KEY", "")
+                or os.environ.get("AUTOMATION_CALLBACK_API_KEY", "")
+            )
+        if not key:
+            raise RuntimeError(
+                "Structured review coordination requires AUTOMATION_KV_TOKEN or "
+                "the runtime Automation API credential"
+            )
+        base = os.environ.get("AUTOMATION_API_URL", "").rstrip("/")
+        if not base:
+            raise RuntimeError(
+                "Structured review coordination requires AUTOMATION_API_URL"
+            )
+        self.query = urlencode({"automation_id": self.automation_id})
+        self.base = base
+        self.headers = {
+            credential_header: f"{credential_prefix}{key}",
+            "Content-Type": "application/json",
+        }
+
+    @staticmethod
+    def _verify_kv_token_identity(token, automation_id):
+        parts = token.split(".")
+        if len(parts) != 3:
+            raise RuntimeError(
+                "AUTOMATION_KV_TOKEN is not a valid Automation KV token"
+            )
+        try:
+            padded = parts[1] + "=" * (-len(parts[1]) % 4)
+            claims = json.loads(base64.urlsafe_b64decode(padded.encode()))
+            token_id = str(UUID(str(claims["automation_id"])))
+        except (ValueError, TypeError, KeyError, AttributeError, UnicodeDecodeError):
+            raise RuntimeError(
+                "AUTOMATION_KV_TOKEN is not a valid Automation KV token"
+            ) from None
+        if token_id != automation_id:
+            raise RuntimeError(
+                "AUTOMATION_KV_TOKEN does not match the running Automation identity"
+            )
 
     def request(self, key, method="GET", value=None, condition=""):
         request = Request(
