@@ -311,7 +311,7 @@ class StructuredReviews:
                 if record["head"] != head:
                     lease.save(status="stale", retired=list(dict.fromkeys([*record.get("retired", []), current])))
                     return result
-                marker = f"<!-- openhands-review-work:{current} -->"
+                marker = f"<!-- openhands-review-run: {cid} -->"
                 try:
                     payload = review_payload(raw, head, marker)
                 except (ValueError, TypeError) as exc:
