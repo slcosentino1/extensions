@@ -290,6 +290,10 @@ def test_async_publish_and_stop(runner):
     for _ in range(3):
         assert publisher.advance(pr, start=True)["disposition"] == "deduplicated"
     assert len(reviews) == len(starts) == 1
+    import re as _re
+    markers = _re.findall(r"<!-- openhands-review-run: ([0-9a-f-]{36}) -->", reviews[0]["body"])
+    assert markers == [starts[0][0][0]]
+    assert "openhands-review-work" not in reviews[0]["body"]
 
 
 def test_structured_review_persists_and_rejects_changed_initial_llm(monkeypatch):
@@ -516,8 +520,16 @@ def test_same_pr_and_head_in_two_repositories_publish_independently(runner, kv):
         assert first.advance(pr, start=True)["disposition"] == "deduplicated"
         assert second.advance(pr, start=True)["disposition"] == "deduplicated"
     assert len(reviews) == len(starts) == 2
-    markers = [review["body"].split("<!-- openhands-review-work:")[1].split(" -->")[0] for review in reviews]
-    assert markers[0] != markers[1]
+    markers = [
+        review["body"].split("<!-- openhands-review-run: ")[1].split(" -->")[0]
+        for review in reviews
+    ]
+    assert markers == [starts[0][0][0], starts[1][0][0]]
+    assert all(
+        review["body"].count("<!-- openhands-review-run: ") == 1
+        and "<!-- openhands-review-work:" not in review["body"]
+        for review in reviews
+    )
 
 
 def test_final_response_transport(monkeypatch):
