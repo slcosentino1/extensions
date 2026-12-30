@@ -8,6 +8,10 @@ on:
   push:
     branches: ["main", "master"]
 
+concurrency:
+  group: deprecation-check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
     runs-on: ubuntu-latest
