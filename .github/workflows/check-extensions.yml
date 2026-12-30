@@ -6,6 +6,10 @@ on:
   push:
     branches: ["main", "master"]
 
+concurrency:
+  group: check-extensions-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   validate-claude-code:
     runs-on: ubuntu-latest
