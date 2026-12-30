@@ -7,6 +7,10 @@ on:
   push:
     branches: ["main", "master"]
 
+concurrency:
+  group: extension-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -23,7 +27,7 @@ jobs:
           artifacts="$(git ls-tree -r --name-only HEAD -- .pr)"
           if [ -n "$artifacts" ]; then
             echo "::error::Release PR contains temporary .pr artifacts. Refresh the release PR (rerun the latest release workflow on its target branch) so release-please removes them, then let this check rerun before merging."
-            printf '%s\n' "$artifacts"
+            printf '%s\\n' "$artifacts"
             exit 1
           fi
 
@@ -37,8 +41,8 @@ jobs:
         env:
           SDK_REPO_READ_TOKEN: ${{ secrets.SDK_REPO_READ_TOKEN }}
         run: |
-          python skills/github/scripts/automation-runtime/download_private_sdk_wheels.py \
-            --output-dir "$RUNNER_TEMP/private-sdk-wheels" \
+          python skills/github/scripts/automation-runtime/download_private_sdk_wheels.py \\
+            --output-dir "$RUNNER_TEMP/private-sdk-wheels" \\
             --rewrite-pyproject pyproject.toml
           uv lock --no-upgrade
 
@@ -78,5 +82,5 @@ jobs:
             exit 0
           fi
           echo "Discovered plugin test dirs:"
-          printf '  %s\n' "${plugin_tests[@]}"
+          printf '  %s\\n' "${plugin_tests[@]}"
           uv run --group test pytest "${plugin_tests[@]}"
